@@ -212,9 +212,13 @@ export {
   type QuestionInterpreterProvider,
 } from './question-interpreter.ts';
 export {
+  DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS,
   DEFAULT_GEMINI_MAX_ATTEMPTS,
   DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_RETRY_EXP_BASE,
+  DEFAULT_GEMINI_RETRY_INITIAL_DELAY_MS,
+  DEFAULT_GEMINI_RETRY_MAX_DELAY_MS,
   DEFAULT_GEMINI_TIMEOUT_MS,
   GeminiQuestionInterpreter,
   MAX_GEMINI_MAX_ATTEMPTS,
@@ -253,8 +257,10 @@ export {
   verifyForecastProductionIntegration,
   type ForecastProductionVerificationReport,
   type ParsedProductionCliArgs,
+  type ProductionFailureBreakdown,
   type ProductionForecastCheckResult,
   type ProductionForecastCheckStatus,
+  type ProductionProbeFailureCategory,
   type VerifyForecastProductionOptions,
 } from './forecast-production-integration.ts';
 

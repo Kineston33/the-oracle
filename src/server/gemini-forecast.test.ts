@@ -17,8 +17,11 @@ import type { PredictionRecord } from '../data/types.ts';
 import type { EvidenceHarvestResult } from './evidence-harvester.ts';
 import type { OutcomeSpaceDescriptor } from './forecast-types.ts';
 import {
+  DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS,
   DEFAULT_GEMINI_MAX_ATTEMPTS,
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_RETRY_INITIAL_DELAY_MS,
+  DEFAULT_GEMINI_RETRY_MAX_DELAY_MS,
   DEFAULT_GEMINI_TIMEOUT_MS,
   GeminiQuestionInterpreter,
   MAX_GEMINI_MAX_ATTEMPTS,
@@ -376,13 +379,16 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
 
       expect(capturedConfig?.model).toBe('gemini-3.8-flash');
       expect(capturedConfig?.timeoutMs).toBe(7500);
+      expect(capturedConfig?.attemptTimeoutMs).toBe(4500);
       expect(capturedConfig?.maxAttempts).toBe(2);
       expect(capturedParams?.model).toBe('gemini-3.8-flash');
       expect(capturedParams?.config?.temperature).toBe(0);
       expect(capturedParams?.config?.responseMimeType).toBe('application/json');
       expect(capturedParams?.config?.responseJsonSchema).toBeDefined();
       expect(capturedParams?.config?.tools).toBeUndefined();
-      expect(capturedParams?.config?.httpOptions?.retryOptions?.attempts).toBe(2);
+      // Single-layer retry ownership: SDK internal retryOptions MUST be pinned to 1
+      expect(capturedParams?.config?.httpOptions?.retryOptions?.attempts).toBe(1);
+      expect(capturedParams?.config?.httpOptions?.timeout).toBe(4500);
       expect(result.model).toBe('gemini-3.8-flash');
       expect(result.tokenUsage).toEqual({
         promptTokens: 120,
@@ -2769,6 +2775,764 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
       expect(quantCheck.valid).toBe(true);
       expect(quantCheck.kind).toBe('quantitative');
       expect(quantCheck.canonicalId).toBe('gt-1000-gw');
+    });
+  });
+
+  describe('6. Bounded Resilience, Single-Layer Retries, Real Timeouts & Error Non-Fabrication', () => {
+    it('enforces bounded defaults (25s total <= 30s max, 15s attempt, 3 attempts), configurable attemptTimeoutMs, and single-layer retryOptions.attempts=1', () => {
+      expect(DEFAULT_GEMINI_TIMEOUT_MS).toBe(25_000);
+      expect(DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS).toBe(15_000);
+      expect(MAX_GEMINI_TIMEOUT_MS).toBe(30_000);
+      expect(DEFAULT_GEMINI_MAX_ATTEMPTS).toBe(3);
+      expect(MAX_GEMINI_MAX_ATTEMPTS).toBe(3);
+      expect(DEFAULT_GEMINI_RETRY_INITIAL_DELAY_MS).toBe(600);
+      expect(DEFAULT_GEMINI_RETRY_MAX_DELAY_MS).toBe(3_000);
+
+      const defaults = readGeminiConfigFromEnv({});
+      expect(defaults.timeoutMs).toBe(25_000);
+      expect(defaults.attemptTimeoutMs).toBe(15_000);
+      expect(defaults.maxAttempts).toBe(3);
+
+      const maxClamped = readGeminiConfigFromEnv({
+        GEMINI_TIMEOUT_MS: '120000',
+        GEMINI_ATTEMPT_TIMEOUT_MS: '99999',
+        GEMINI_MAX_ATTEMPTS: '10',
+      });
+      expect(maxClamped.timeoutMs).toBe(30_000);
+      expect(maxClamped.attemptTimeoutMs).toBe(30_000);
+      expect(maxClamped.maxAttempts).toBe(3);
+
+      const customAttempt = readGeminiConfigFromEnv({
+        GEMINI_TIMEOUT_MS: '30000',
+        GEMINI_ATTEMPT_TIMEOUT_MS: '12000',
+        GEMINI_MAX_ATTEMPTS: '3',
+      });
+      expect(customAttempt.timeoutMs).toBe(30_000);
+      expect(customAttempt.attemptTimeoutMs).toBe(12_000);
+
+      const singleAttempt = readGeminiConfigFromEnv({
+        GEMINI_TIMEOUT_MS: '20000',
+        GEMINI_MAX_ATTEMPTS: '1',
+      });
+      expect(singleAttempt.attemptTimeoutMs).toBe(20_000);
+    });
+
+    it('recovers from transient HTTP 503 via real @google/genai + fetch with zero model fallback and zero cross-layer retry multiplication', async () => {
+      const requestedUrls: string[] = [];
+      const sleepDelays: number[] = [];
+      const originalFetch = globalThis.fetch;
+      let attemptSeen = 0;
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          requestedUrls.push(url);
+          attemptSeen += 1;
+          if (attemptSeen <= 2) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: 503,
+                  message: 'The model is temporarily overloaded. Please try again.',
+                  status: 'UNAVAILABLE',
+                },
+              }),
+              {
+                status: 503,
+                headers: { 'Content-Type': 'application/json' },
+              },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [{ text: JSON.stringify(buildValidGeminiJsonPayload()) }],
+                  },
+                  finishReason: 'STOP',
+                },
+              ],
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          );
+        });
+
+      try {
+        const interpreter = createGeminiQuestionInterpreterFromEnv(
+          {
+            GEMINI_API_KEY: 'AIzaSyFakeSdk503RecoveryTestKey12345678',
+            GEMINI_TIMEOUT_MS: '25000',
+            GEMINI_MAX_ATTEMPTS: '3',
+          },
+          {
+            now: () => FIXED_NOW,
+            sleep: async (ms) => {
+              sleepDelays.push(ms);
+            },
+            random: () => 0.5,
+          },
+        );
+
+        const res = await interpreter.interpretQuestion({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          referenceTime: FIXED_NOW,
+        });
+
+        expect(res.model).toBe('gemini-3.8-flash');
+        expect(res.interpretation.subject.id).toBe('battery-storage');
+        // Exactly 3 HTTP fetches total (1 per interpreter attempt; zero SDK retry multiplication)
+        expect(requestedUrls).toHaveLength(3);
+        expect(
+          requestedUrls.every((u) =>
+            u.includes('/models/gemini-3.8-flash:generateContent'),
+          ),
+        ).toBe(true);
+        // Equal-jitter exponential backoff at random=0.5: 600*0.75=450, 1200*0.75=900
+        expect(sleepDelays).toEqual([450, 900]);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('fails closed with HTTP 503 provider_upstream_error on persistent HTTP 503 via real @google/genai + fetch and POST /v1/forecasts with zero fabricated probabilities', async () => {
+      const requestedUrls: string[] = [];
+      const sleepDelays: number[] = [];
+      const fakeSecret = 'AIzaSyFakeSdkPersistent503Key123456789';
+      const originalFetch = globalThis.fetch;
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          requestedUrls.push(url);
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 503,
+                message: `Upstream temporarily unavailable for key=${fakeSecret}`,
+                status: 'UNAVAILABLE',
+              },
+            }),
+            {
+              status: 503,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          );
+        });
+
+      try {
+        const interpreter = createGeminiQuestionInterpreterFromEnv(
+          {
+            GEMINI_API_KEY: fakeSecret,
+            GEMINI_TIMEOUT_MS: '25000',
+            GEMINI_MAX_ATTEMPTS: '3',
+          },
+          {
+            now: () => FIXED_NOW,
+            sleep: async (ms) => {
+              sleepDelays.push(ms);
+            },
+            random: () => 1,
+          },
+        );
+
+        await expect(
+          interpreter.interpretQuestion({
+            question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+            referenceTime: FIXED_NOW,
+          }),
+        ).rejects.toMatchObject({
+          name: 'QuestionInterpretationError',
+          code: 'provider_upstream_error',
+          httpStatus: 503,
+          retryable: true,
+        });
+
+        // Strictly maxAttempts=3 fetches (never 3*3=9!) and zero fallback model URLs
+        expect(requestedUrls).toHaveLength(3);
+        expect(sleepDelays).toEqual([600, 1200]);
+
+        // Verify POST /v1/forecasts emits 503 provider-failure with ZERO fabricated probabilities or false abstention
+        const { baseUrl, close } = await startTestHttpServer({
+          registry: createStubRegistry(),
+          now: () => FIXED_NOW,
+          questionInterpreter: interpreter,
+          forecastHarvestDefaults: { skipRemoteHarvest: true },
+        });
+        cleanups.push(close);
+
+        const httpRes = await originalFetch(`${baseUrl}/v1/forecasts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          }),
+        });
+        expect(httpRes.status).toBe(503);
+        const rawText = await httpRes.text();
+        expect(rawText).not.toContain(fakeSecret);
+        const body = JSON.parse(rawText) as Record<string, unknown>;
+        expect(body.outcomeKind).toBe('provider-failure');
+        expect(body.error).toBe('provider_upstream_error');
+        expect(body.retryable).toBe(true);
+        expect(body.pipelineInvoked).toBe(false);
+        expect(body.isEmpiricalForecast).toBeUndefined();
+        expect(body.forecastKind).toBeUndefined();
+        expect(body.probabilityDistribution).toBeUndefined();
+        expect(body.pipeline).toBeUndefined();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('retries boundedly on HTTP 429, honors capped retryDelay/backoff, and fails closed without fabricated output when 429 persists', async () => {
+      const requestedUrls: string[] = [];
+      const sleepDelays: number[] = [];
+      const fakeSecret = 'AIzaSyFakeSdk429KeyForUnitTests1234567';
+      const originalFetch = globalThis.fetch;
+      let calls = 0;
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          requestedUrls.push(url);
+          calls += 1;
+          if (calls === 1) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: 429,
+                  message: 'RESOURCE_EXHAUSTED: "retryDelay": "2s"',
+                  status: 'RESOURCE_EXHAUSTED',
+                },
+              }),
+              {
+                status: 429,
+                headers: { 'Content-Type': 'application/json' },
+              },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [{ text: JSON.stringify(buildValidGeminiJsonPayload()) }],
+                  },
+                  finishReason: 'STOP',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        });
+
+      try {
+        const recovering = createGeminiQuestionInterpreterFromEnv(
+          {
+            GEMINI_API_KEY: fakeSecret,
+            GEMINI_MAX_ATTEMPTS: '3',
+          },
+          {
+            now: () => FIXED_NOW,
+            sleep: async (ms) => {
+              sleepDelays.push(ms);
+            },
+            random: () => 0,
+          },
+        );
+        const ok = await recovering.interpretQuestion({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          referenceTime: FIXED_NOW,
+        });
+        expect(ok.model).toBe('gemini-3.8-flash');
+        expect(requestedUrls).toHaveLength(2);
+        // retryDelay "2s" (=2000 ms) respected within retryMaxDelayMs (3000 ms)
+        expect(sleepDelays).toEqual([2000]);
+
+        // Now persistent 429 with huge 120s retryDelay -> capped by retryMaxDelayMs (3000ms) and stops at maxAttempts=3
+        requestedUrls.length = 0;
+        sleepDelays.length = 0;
+        fetchSpy.mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          requestedUrls.push(url);
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 429,
+                message: `Quota exceeded key=${fakeSecret} "retryDelay": "120s"`,
+                status: 'RESOURCE_EXHAUSTED',
+              },
+            }),
+            { status: 429, headers: { 'Content-Type': 'application/json' } },
+          );
+        });
+
+        await expect(
+          recovering.interpretQuestion({
+            question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+            referenceTime: FIXED_NOW,
+          }),
+        ).rejects.toMatchObject({
+          code: 'provider_rate_limited',
+          httpStatus: 429,
+          retryable: true,
+        });
+        expect(requestedUrls).toHaveLength(3);
+        expect(sleepDelays).toEqual([3000, 3000]);
+
+        // Verify POST /v1/forecasts returns 429 provider-failure without secrets or fabricated data
+        const { baseUrl, close } = await startTestHttpServer({
+          registry: createStubRegistry(),
+          now: () => FIXED_NOW,
+          questionInterpreter: recovering,
+          forecastHarvestDefaults: { skipRemoteHarvest: true },
+        });
+        cleanups.push(close);
+
+        const res429 = await originalFetch(`${baseUrl}/v1/forecasts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          }),
+        });
+        expect(res429.status).toBe(429);
+        const text429 = await res429.text();
+        expect(text429).not.toContain(fakeSecret);
+        const body429 = JSON.parse(text429) as Record<string, unknown>;
+        expect(body429.outcomeKind).toBe('provider-failure');
+        expect(body429.error).toBe('provider_rate_limited');
+        expect(body429.pipelineInvoked).toBe(false);
+        expect(body429.isEmpiricalForecast).toBeUndefined();
+        expect(body429.forecastKind).toBeUndefined();
+        expect(body429.probabilityDistribution).toBeUndefined();
+        expect(body429.pipeline).toBeUndefined();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('recovers from real per-attempt timeout with fresh AbortSignal and enforces global timeout cap across retries', async () => {
+      const attemptSignalAbortedAtStart: boolean[] = [];
+      const attemptErrors: string[] = [];
+      const originalFetch = globalThis.fetch;
+      let callNum = 0;
+
+      // Helper fetch stub that hangs until its AbortSignal fires on designated attempts
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          callNum += 1;
+          const sig = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+          attemptSignalAbortedAtStart.push(Boolean(sig?.aborted));
+
+          if (callNum === 1) {
+            return new Promise<Response>((_resolve, reject) => {
+              if (!sig) {
+                reject(new Error('Expected attempt AbortSignal'));
+                return;
+              }
+              if (sig.aborted) {
+                reject(sig.reason);
+                return;
+              }
+              sig.addEventListener(
+                'abort',
+                () => {
+                  const reason =
+                    sig.reason instanceof Error
+                      ? sig.reason
+                      : new Error('Aborted');
+                  attemptErrors.push(reason.name);
+                  reject(reason);
+                },
+                { once: true },
+              );
+            });
+          }
+
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [{ text: JSON.stringify(buildValidGeminiJsonPayload()) }],
+                  },
+                  finishReason: 'STOP',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        });
+
+      try {
+        // Part A: Real AbortSignal.timeout(1000) fires on attempt 1; attempt 2 gets a FRESH non-aborted signal and succeeds!
+        const recoveryInterp = new GeminiQuestionInterpreter({
+          apiKey: 'AIzaSyFakeSdkTimeoutRecoveryKey1234567',
+          timeoutMs: 2_600,
+          attemptTimeoutMs: 1_000,
+          maxAttempts: 2,
+          retryInitialDelayMs: 50,
+          retryMaxDelayMs: 50,
+          now: () => FIXED_NOW,
+        });
+
+        const recovered = await recoveryInterp.interpretQuestion({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          referenceTime: FIXED_NOW,
+        });
+        expect(recovered.model).toBe('gemini-3.8-flash');
+        expect(attemptSignalAbortedAtStart).toEqual([false, false]);
+        expect(attemptErrors).toHaveLength(1);
+        expect(['AbortError', 'TimeoutError']).toContain(attemptErrors[0]);
+
+        // Part B: Persistent hangs enforce total global timeout budget (~1400ms, never 3 * 1000ms + sleeps)
+        callNum = 0;
+        const hangAllSpy = fetchSpy.mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          callNum += 1;
+          const sig = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+          return new Promise<Response>((_resolve, reject) => {
+            if (!sig) {
+              reject(new Error('Expected attempt AbortSignal'));
+              return;
+            }
+            if (sig.aborted) {
+              reject(sig.reason);
+              return;
+            }
+            sig.addEventListener(
+              'abort',
+              () => {
+                reject(
+                  sig.reason instanceof Error ? sig.reason : new Error('Aborted'),
+                );
+              },
+              { once: true },
+            );
+          });
+        });
+
+        const cappedInterp = new GeminiQuestionInterpreter({
+          apiKey: 'AIzaSyFakeSdkTotalTimeoutCapKey123456',
+          timeoutMs: 1_400,
+          attemptTimeoutMs: 1_000,
+          maxAttempts: 3,
+          retryInitialDelayMs: 100,
+          retryMaxDelayMs: 100,
+          now: () => FIXED_NOW,
+        });
+
+        const startMs = Date.now();
+        await expect(
+          cappedInterp.interpretQuestion({
+            question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+            referenceTime: FIXED_NOW,
+          }),
+        ).rejects.toMatchObject({
+          code: 'provider_timeout',
+          httpStatus: 504,
+          retryable: true,
+        });
+        const elapsedMs = Date.now() - startMs;
+        expect(elapsedMs).toBeGreaterThanOrEqual(900);
+        // Must stay strictly bounded by global timeoutMs + small scheduler slack
+        expect(elapsedMs).toBeLessThan(2_200);
+        expect(callNum).toBeGreaterThanOrEqual(1);
+        expect(callNum).toBeLessThanOrEqual(2);
+        void hangAllSpy;
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    }, 10_000);
+
+    it('recovers from Node TypeError(fetch failed) + ECONNRESET via real @google/genai and maps persistent network failure without fabrication', async () => {
+      const originalFetch = globalThis.fetch;
+      const requestedUrls: string[] = [];
+      let callNum = 0;
+
+      const makeEconnreset = () =>
+        Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('read ECONNRESET'), {
+            code: 'ECONNRESET',
+          }),
+        });
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          requestedUrls.push(url);
+          callNum += 1;
+          if (callNum === 1) {
+            throw makeEconnreset();
+          }
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [{ text: JSON.stringify(buildValidGeminiJsonPayload()) }],
+                  },
+                  finishReason: 'STOP',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        });
+
+      try {
+        const netInterp = new GeminiQuestionInterpreter({
+          apiKey: 'AIzaSyFakeSdkNetworkResetKey12345678',
+          maxAttempts: 3,
+          retryInitialDelayMs: 10,
+          retryMaxDelayMs: 20,
+          now: () => FIXED_NOW,
+        });
+
+        // Recovers on attempt 2 (proving Node TypeError: fetch failed is retried by adapter!)
+        const recovered = await netInterp.interpretQuestion({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          referenceTime: FIXED_NOW,
+        });
+        expect(recovered.model).toBe('gemini-3.8-flash');
+        expect(requestedUrls).toHaveLength(2);
+
+        // Persistent network failure across all 3 attempts -> provider_network_error
+        requestedUrls.length = 0;
+        fetchSpy.mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          requestedUrls.push(url);
+          throw makeEconnreset();
+        });
+
+        await expect(
+          netInterp.interpretQuestion({
+            question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+            referenceTime: FIXED_NOW,
+          }),
+        ).rejects.toMatchObject({
+          code: 'provider_network_error',
+          httpStatus: 502,
+          retryable: true,
+        });
+        expect(requestedUrls).toHaveLength(3);
+
+        // HTTP endpoint emits 502 provider-failure with ZERO fabricated probabilities
+        const { baseUrl, close } = await startTestHttpServer({
+          registry: createStubRegistry(),
+          now: () => FIXED_NOW,
+          questionInterpreter: netInterp,
+          forecastHarvestDefaults: { skipRemoteHarvest: true },
+        });
+        cleanups.push(close);
+
+        const netHttpRes = await originalFetch(`${baseUrl}/v1/forecasts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          }),
+        });
+        expect(netHttpRes.status).toBe(502);
+        const netBody = (await netHttpRes.json()) as Record<string, unknown>;
+        expect(netBody.outcomeKind).toBe('provider-failure');
+        expect(netBody.error).toBe('provider_network_error');
+        expect(netBody.retryable).toBe(true);
+        expect(netBody.pipelineInvoked).toBe(false);
+        expect(netBody.isEmpiricalForecast).toBeUndefined();
+        expect(netBody.forecastKind).toBeUndefined();
+        expect(netBody.probabilityDistribution).toBeUndefined();
+        expect(netBody.pipeline).toBeUndefined();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('enforces retry time-limit guard (skips retry sleep exceeding remaining budget) and respects caller AbortSignal without fabricated output', async () => {
+      const sleepCalls: number[] = [];
+      let attempts = 0;
+
+      // Remaining budget guard: timeoutMs=1000, retryInitialDelayMs=1500 -> cannot wastefully sleep 1500ms past deadline!
+      const tightBudgetInterp = new GeminiQuestionInterpreter({
+        apiKey: 'AIzaSyFakeTightBudgetTestKey123456789',
+        timeoutMs: 1_000,
+        attemptTimeoutMs: 1_000,
+        maxAttempts: 3,
+        retryInitialDelayMs: 1_500,
+        retryMaxDelayMs: 1_500,
+        random: () => 1,
+        sleep: async (ms) => {
+          sleepCalls.push(ms);
+        },
+        client: createMockGeminiClient(async () => {
+          attempts += 1;
+          throw new ApiError({
+            status: 503,
+            message: 'Upstream 503',
+          });
+        }),
+      });
+
+      await expect(
+        tightBudgetInterp.interpretQuestion({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          referenceTime: FIXED_NOW,
+        }),
+      ).rejects.toMatchObject({
+        code: 'provider_upstream_error',
+        httpStatus: 503,
+        retryable: true,
+      });
+      // Immediately terminated without sleeping past total timeout budget!
+      expect(attempts).toBe(1);
+      expect(sleepCalls).toEqual([]);
+
+      // Caller AbortSignal aborts immediately without retrying
+      const callerController = new AbortController();
+      let callerAttempts = 0;
+      const abortInterp = new GeminiQuestionInterpreter({
+        apiKey: 'AIzaSyFakeCallerAbortTestKey12345678',
+        maxAttempts: 3,
+        client: createMockGeminiClient(async () => {
+          callerAttempts += 1;
+          callerController.abort(new Error('client disconnected'));
+          throw new ApiError({ status: 503, message: '503' });
+        }),
+      });
+
+      await expect(
+        abortInterp.interpretQuestion({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          referenceTime: FIXED_NOW,
+          signal: callerController.signal,
+        }),
+      ).rejects.toMatchObject({
+        code: 'provider_timeout',
+        httpStatus: 504,
+        retryable: false,
+      });
+      expect(callerAttempts).toBe(1);
+
+      // Transient HTTP 502 & 504 never fabricate probabilities or convert errors into abstentions on POST /v1/forecasts
+      for (const transientStatus of [502, 504] as const) {
+        let modeCalls = 0;
+        const transientInterp = new GeminiQuestionInterpreter({
+          apiKey: 'AIzaSyFakeTransientStatusKey12345678',
+          maxAttempts: 2,
+          retryInitialDelayMs: 5,
+          retryMaxDelayMs: 10,
+          client: createMockGeminiClient(async () => {
+            modeCalls += 1;
+            throw new ApiError({
+              status: transientStatus,
+              message: `HTTP ${transientStatus} failure`,
+            });
+          }),
+        });
+        const { baseUrl, close } = await startTestHttpServer({
+          registry: createStubRegistry(),
+          now: () => FIXED_NOW,
+          questionInterpreter: transientInterp,
+          forecastHarvestDefaults: { skipRemoteHarvest: true },
+        });
+        const res = await fetch(`${baseUrl}/v1/forecasts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          }),
+        });
+        await close();
+        expect(modeCalls).toBe(2);
+        expect(res.status).toBe(transientStatus);
+        const body = (await res.json()) as Record<string, unknown>;
+        expect(body.outcomeKind).toBe('provider-failure');
+        expect(body.retryable).toBe(true);
+        expect(body.pipelineInvoked).toBe(false);
+        expect(body.isEmpiricalForecast).toBeUndefined();
+        expect(body.forecastKind).toBeUndefined();
+        expect(body.probabilityDistribution).toBeUndefined();
+        expect(body.pipeline).toBeUndefined();
+      }
     });
   });
 });
