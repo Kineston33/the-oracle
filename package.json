@@ -15,6 +15,7 @@
     "build:server": "vite build --ssr src/server/index.ts --outDir build/server",
     "start": "node build/server/index.js",
     "db:migrate": "node src/server/migrate.ts",
+    "verify:forecast:prod": "node src/server/forecast-production-integration.ts",
     "preview": "vite preview",
     "typecheck": "tsc -b && tsc -p tsconfig.audit.json --noEmit",
     "test": "vitest run",

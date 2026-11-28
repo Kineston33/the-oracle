@@ -237,6 +237,46 @@ When started via `npm start` (`node build/server/index.js`) or
     (`outcomeKind: "provider-unavailable"`) on `POST /v1/forecasts` rather than
     crashing or pretending Gemini is active.
 
+### Verifiable Production Integration Check (`npm run verify:forecast:prod`)
+
+To verify the full live `POST /v1/forecasts` flow against a deployed Render
+service (real Gemini `gemini-3.8-flash` question interpretation → canonical
+identity validation/resolution → `EvidenceHarvester` → `runScientificForecastPipeline`)
+**without mocks, without modifying Render env vars, and without publishing
+official predictions**:
+
+```bash
+npm run verify:forecast:prod -- --url "https://<your-render-service>.onrender.com"
+```
+
+Pass `--json` for machine-readable output or set `ORACLE_BASE_URL` in the
+environment instead of `--url`.
+
+#### Safety & Verification Guarantees
+
+- **Zero mocks & zero fabricated evidence**: executes real HTTPS requests
+  against `/v1/health`, `/v1/forecasts/status`, `/v1/predictions?includeDemo=false`,
+  and `POST /v1/forecasts`. Never injects `submittedEvidence`, fake
+  probabilities, or mock Gemini responses, and rejects `skipped-offline`
+  responses in production mode.
+- **Zero official publication writes**: never invokes `POST /v1/publications` or
+  `POST /v1/predictions/:id/events`, never transmits `ORACLE_PUBLICATION_TOKEN`,
+  and asserts that `officialCount` and sorted official prediction IDs remain
+  identical before and after running the probes.
+- **Zero secret exposure**: refuses target URLs with embedded credentials,
+  enforces HTTPS for non-loopback hosts, redacts errors, and fails immediately
+  if any response payload or header leaks `AIza...`, `postgresql://user:pass@`,
+  or `Bearer` secret patterns.
+- **Distinction from automated CI tests**: `src/server/gemini-forecast.test.ts`
+  and `src/server/forecast-production-integration.test.ts` run with mocked
+  Gemini clients (and real PostgreSQL 16 + real `startOracleServer()` + real
+  `runScientificForecastPipeline` in `forecast-production-integration.test.ts`)
+  to exercise deterministic CI paths, including simulated provider failures
+  (`429`/`502`/`504`) and scientific pipeline failures (`422`/`500`) without
+  mutating live production. Those mocked-Gemini CI suites must never be
+  represented as a replacement for running `npm run verify:forecast:prod`
+  against the deployed service.
+
 ---
 
 ## 3. Environment variables & secrets reference
