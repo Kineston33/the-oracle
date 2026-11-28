@@ -23,7 +23,13 @@
  *      by `validateQuestionInterpretationPayload`.
  */
 
-import { ApiError, GoogleGenAI, type GenerateContentParameters } from '@google/genai';
+import {
+  ApiError,
+  GoogleGenAI,
+  ThinkingLevel,
+  type GenerateContentConfig,
+  type GenerateContentParameters,
+} from '@google/genai';
 import {
   QUESTION_INTERPRETATION_JSON_SCHEMA,
   QUESTION_INTERPRETATION_SYSTEM_INSTRUCTION,
@@ -38,8 +44,8 @@ import {
 } from './question-interpreter.ts';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash' as const;
-export const DEFAULT_GEMINI_TIMEOUT_MS = 25_000 as const;
-export const DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS = 15_000 as const;
+export const DEFAULT_GEMINI_TIMEOUT_MS = 28_000 as const;
+export const DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS = 12_600 as const;
 export const MIN_GEMINI_TIMEOUT_MS = 1_000 as const;
 export const MAX_GEMINI_TIMEOUT_MS = 30_000 as const;
 export const DEFAULT_GEMINI_MAX_ATTEMPTS = 3 as const;
@@ -47,8 +53,27 @@ export const MAX_GEMINI_MAX_ATTEMPTS = 3 as const;
 export const DEFAULT_GEMINI_RETRY_INITIAL_DELAY_MS = 600 as const;
 export const DEFAULT_GEMINI_RETRY_MAX_DELAY_MS = 3_000 as const;
 export const DEFAULT_GEMINI_RETRY_EXP_BASE = 2 as const;
-export const DEFAULT_GEMINI_MAX_OUTPUT_TOKENS = 1_024 as const;
+export const MIN_GEMINI_MAX_OUTPUT_TOKENS = 256 as const;
+export const DEFAULT_GEMINI_MAX_OUTPUT_TOKENS = 8_192 as const;
+export const MAX_GEMINI_MAX_OUTPUT_TOKENS = 65_536 as const;
 export const MAX_GEMINI_RESPONSE_CHARS = 65_536 as const;
+
+export type GeminiThinkingLevelSetting =
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'minimal'
+  | 'default';
+
+export const DEFAULT_GEMINI_THINKING_LEVEL: GeminiThinkingLevelSetting = 'low';
+
+const VALID_THINKING_LEVEL_SETTINGS: ReadonlySet<string> = new Set([
+  'low',
+  'medium',
+  'high',
+  'minimal',
+  'default',
+]);
 
 const VALID_MODEL_PATTERN = /^[a-zA-Z0-9._:/-]{3,128}$/;
 
@@ -92,6 +117,7 @@ export interface GeminiGenerateContentResultLike {
   readonly usageMetadata?: {
     readonly promptTokenCount?: number;
     readonly candidatesTokenCount?: number;
+    readonly thoughtsTokenCount?: number;
     readonly totalTokenCount?: number;
   };
 }
@@ -113,6 +139,7 @@ export interface GeminiProviderConfig {
   readonly attemptTimeoutMs: number;
   readonly maxAttempts: number;
   readonly maxOutputTokens: number;
+  readonly thinkingLevel: GeminiThinkingLevelSetting;
 }
 
 export interface GeminiQuestionInterpreterOptions {
@@ -122,6 +149,7 @@ export interface GeminiQuestionInterpreterOptions {
   readonly attemptTimeoutMs?: number;
   readonly maxAttempts?: number;
   readonly maxOutputTokens?: number;
+  readonly thinkingLevel?: GeminiThinkingLevelSetting;
   readonly retryInitialDelayMs?: number;
   readonly retryMaxDelayMs?: number;
   readonly client?: GeminiClientLike;
@@ -158,7 +186,7 @@ function resolveAttemptTimeoutMs(
       ? timeoutMs
       : Math.max(
           MIN_GEMINI_TIMEOUT_MS,
-          Math.min(timeoutMs, Math.round(timeoutMs * 0.6)),
+          Math.min(timeoutMs, Math.round(timeoutMs * 0.45)),
         );
   return clampInt(
     rawAttemptTimeout,
@@ -166,6 +194,67 @@ function resolveAttemptTimeoutMs(
     MIN_GEMINI_TIMEOUT_MS,
     timeoutMs,
   );
+}
+
+function stripModelsPrefix(model: string): string {
+  return model.replace(/^models\//i, '').trim();
+}
+
+export function supportsGeminiThinkingLevel(model: string): boolean {
+  const bare = stripModelsPrefix(model);
+  return /^gemini-(?:[3-9]|\d{2,})(?:[._-]|$)/i.test(bare);
+}
+
+export function isGemini38FlashModel(model: string): boolean {
+  const bare = stripModelsPrefix(model);
+  return /^gemini-3\.8(?:[._-]|$)/i.test(bare);
+}
+
+export function isGeminiDeprecatedSamplingModel(model: string): boolean {
+  const bare = stripModelsPrefix(model);
+  return /^gemini-(?:3\.[6-9]|3\.\d{2,}|[4-9]|\d{2,})(?:[._-]|$)/i.test(bare);
+}
+
+export function normalizeGeminiThinkingLevel(
+  rawThinkingLevel: string | undefined,
+  model: string,
+): GeminiThinkingLevelSetting {
+  const trimmed = (rawThinkingLevel ?? '').trim().toLowerCase();
+  if (!trimmed) {
+    return supportsGeminiThinkingLevel(model)
+      ? DEFAULT_GEMINI_THINKING_LEVEL
+      : 'default';
+  }
+  if (!VALID_THINKING_LEVEL_SETTINGS.has(trimmed)) {
+    throw new RangeError(
+      `Invalid GEMINI_THINKING_LEVEL value '${trimmed}': expected one of [low, medium, high, minimal, default].`,
+    );
+  }
+  const setting = trimmed as GeminiThinkingLevelSetting;
+  if (setting === 'minimal' && isGemini38FlashModel(model)) {
+    throw new RangeError(
+      `Invalid GEMINI_THINKING_LEVEL='minimal' for model '${model}': gemini-3.8-flash supports only 'low', 'medium', 'high', or 'default'.`,
+    );
+  }
+  return setting;
+}
+
+function toSdkThinkingLevel(
+  setting: GeminiThinkingLevelSetting,
+): ThinkingLevel | undefined {
+  switch (setting) {
+    case 'low':
+      return ThinkingLevel.LOW;
+    case 'medium':
+      return ThinkingLevel.MEDIUM;
+    case 'high':
+      return ThinkingLevel.HIGH;
+    case 'minimal':
+      return ThinkingLevel.MINIMAL;
+    case 'default':
+    default:
+      return undefined;
+  }
 }
 
 export function normalizeGeminiModelName(
@@ -226,13 +315,24 @@ export function readGeminiConfigFromEnv(
     maxAttempts,
     env.GEMINI_ATTEMPT_TIMEOUT_MS,
   );
+  const maxOutputTokens = clampInt(
+    env.GEMINI_MAX_OUTPUT_TOKENS,
+    DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
+    MIN_GEMINI_MAX_OUTPUT_TOKENS,
+    MAX_GEMINI_MAX_OUTPUT_TOKENS,
+  );
+  const thinkingLevel = normalizeGeminiThinkingLevel(
+    env.GEMINI_THINKING_LEVEL,
+    model,
+  );
   return Object.freeze({
     apiKey,
     model,
     timeoutMs,
     attemptTimeoutMs,
     maxAttempts,
-    maxOutputTokens: DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
+    maxOutputTokens,
+    thinkingLevel,
   });
 }
 
@@ -702,8 +802,12 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
     const maxOutputTokens = clampInt(
       options.maxOutputTokens,
       DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
-      256,
-      2_048,
+      MIN_GEMINI_MAX_OUTPUT_TOKENS,
+      MAX_GEMINI_MAX_OUTPUT_TOKENS,
+    );
+    const thinkingLevel = normalizeGeminiThinkingLevel(
+      options.thinkingLevel,
+      model,
     );
     const retryInitialDelayMs = clampInt(
       options.retryInitialDelayMs,
@@ -725,6 +829,7 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
       attemptTimeoutMs,
       maxAttempts,
       maxOutputTokens,
+      thinkingLevel,
     });
     this.retryInitialDelayMs = retryInitialDelayMs;
     this.retryMaxDelayMs = retryMaxDelayMs;
@@ -846,6 +951,9 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
     );
 
     let rawResponse: GeminiGenerateContentResultLike | undefined;
+    let currentMaxOutputTokens = this.config.maxOutputTokens;
+    let currentThinkingLevel: GeminiThinkingLevelSetting = this.config.thinkingLevel;
+    let maxTokensEscalated = false;
 
     for (let attempt = 1; attempt <= this.config.maxAttempts; attempt++) {
       const remainingBudgetMs = totalDeadlineMs - Date.now();
@@ -872,32 +980,40 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
         ? AbortSignal.any([request.signal, attemptTimeoutSignal])
         : attemptTimeoutSignal;
 
+      const sdkThinkingLevel = toSdkThinkingLevel(currentThinkingLevel);
+      const requestConfig: GenerateContentConfig = {
+        systemInstruction: QUESTION_INTERPRETATION_SYSTEM_INSTRUCTION,
+        ...(isGeminiDeprecatedSamplingModel(this.config.model)
+          ? {}
+          : { temperature: 0 }),
+        maxOutputTokens: currentMaxOutputTokens,
+        ...(sdkThinkingLevel !== undefined
+          ? { thinkingConfig: { thinkingLevel: sdkThinkingLevel } }
+          : {}),
+        responseMimeType: 'application/json',
+        responseJsonSchema: QUESTION_INTERPRETATION_JSON_SCHEMA,
+        abortSignal: attemptSignal,
+        httpOptions: {
+          timeout: effectiveAttemptTimeoutMs,
+          retryOptions: {
+            attempts: 1,
+          },
+        },
+      };
+
+      let candidateResponse: GeminiGenerateContentResultLike;
       try {
-        rawResponse = await raceWithAbortSignal(
+        candidateResponse = await raceWithAbortSignal(
           client.models.generateContent({
             model: this.config.model,
             contents: buildQuestionInterpretationUserPrompt(
               trimmedQuestion,
               request.referenceTime,
             ),
-            config: {
-              systemInstruction: QUESTION_INTERPRETATION_SYSTEM_INSTRUCTION,
-              temperature: 0,
-              maxOutputTokens: this.config.maxOutputTokens,
-              responseMimeType: 'application/json',
-              responseJsonSchema: QUESTION_INTERPRETATION_JSON_SCHEMA,
-              abortSignal: attemptSignal,
-              httpOptions: {
-                timeout: effectiveAttemptTimeoutMs,
-                retryOptions: {
-                  attempts: 1,
-                },
-              },
-            },
+            config: requestConfig,
           }),
           attemptSignal,
         );
-        break;
       } catch (err) {
         const callerAborted = Boolean(request.signal?.aborted);
         const mapped = mapProviderFailure(
@@ -970,7 +1086,97 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
                 details: [...mapped.details, `lastErrorCode=${mapped.code}`],
               });
         }
+        continue;
       }
+
+      if (candidateResponse.promptFeedback?.blockReason) {
+        throw new QuestionInterpretationError({
+          code: 'provider_upstream_error',
+          providerId: this.providerId,
+          message: `Gemini blocked prompt evaluation (${candidateResponse.promptFeedback.blockReason}).`,
+          retryable: false,
+          httpStatus: 502,
+          details: candidateResponse.promptFeedback.blockReasonMessage
+            ? [
+                redactProviderSecrets(
+                  candidateResponse.promptFeedback.blockReasonMessage,
+                  this.config.apiKey,
+                ),
+              ]
+            : [],
+        });
+      }
+
+      const finishReason = candidateResponse.candidates?.[0]?.finishReason;
+      if (finishReason === 'MAX_TOKENS') {
+        // NEVER parse or accept truncated JSON from a MAX_TOKENS completion.
+        const nextMaxOutputTokens = Math.min(
+          MAX_GEMINI_MAX_OUTPUT_TOKENS,
+          currentMaxOutputTokens * 2,
+        );
+        const canLowerThinking =
+          supportsGeminiThinkingLevel(this.config.model) &&
+          (currentThinkingLevel === 'medium' ||
+            currentThinkingLevel === 'high' ||
+            currentThinkingLevel === 'default');
+        const hasEscalationHeadroom =
+          nextMaxOutputTokens > currentMaxOutputTokens || canLowerThinking;
+        const remainingForRetryMs = totalDeadlineMs - Date.now();
+
+        if (
+          !maxTokensEscalated &&
+          attempt < this.config.maxAttempts &&
+          !request.signal?.aborted &&
+          hasEscalationHeadroom &&
+          remainingForRetryMs > minAttemptWindowMs
+        ) {
+          maxTokensEscalated = true;
+          currentMaxOutputTokens = nextMaxOutputTokens;
+          if (canLowerThinking) {
+            currentThinkingLevel = 'low';
+          }
+          continue;
+        }
+
+        const usage = candidateResponse.usageMetadata;
+        throw new QuestionInterpretationError({
+          code: 'provider_malformed_json',
+          providerId: this.providerId,
+          message: `Gemini did not complete structured generation cleanly (finishReason='MAX_TOKENS', maxOutputTokens=${currentMaxOutputTokens}).`,
+          retryable: false,
+          httpStatus: 502,
+          details: [
+            'finishReason=MAX_TOKENS',
+            `maxOutputTokens=${currentMaxOutputTokens}`,
+            `attempts=${attempt}/${this.config.maxAttempts}`,
+            ...(usage?.thoughtsTokenCount !== undefined
+              ? [`thoughtsTokens=${usage.thoughtsTokenCount}`]
+              : []),
+            ...(usage?.candidatesTokenCount !== undefined
+              ? [`outputTokens=${usage.candidatesTokenCount}`]
+              : []),
+            ...(maxTokensEscalated ? ['maxTokensRecovery=exhausted'] : []),
+          ],
+        });
+      }
+
+      if (
+        finishReason !== undefined &&
+        finishReason !== 'STOP' &&
+        finishReason !== 'FINISH_REASON_UNSPECIFIED'
+      ) {
+        throw new QuestionInterpretationError({
+          code: 'provider_upstream_error',
+          providerId: this.providerId,
+          message: `Gemini did not complete structured generation cleanly (finishReason='${finishReason}').`,
+          retryable: false,
+          httpStatus: 502,
+          details: [`finishReason=${finishReason}`],
+        });
+      }
+
+      rawResponse = candidateResponse;
+      break;
     }
 
     if (!rawResponse) {
@@ -984,38 +1190,6 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
     }
 
     const latencyMs = Math.max(0, Date.now() - startedMs);
-
-    if (rawResponse.promptFeedback?.blockReason) {
-      throw new QuestionInterpretationError({
-        code: 'provider_upstream_error',
-        providerId: this.providerId,
-        message: `Gemini blocked prompt evaluation (${rawResponse.promptFeedback.blockReason}).`,
-        retryable: false,
-        httpStatus: 502,
-        details: rawResponse.promptFeedback.blockReasonMessage
-          ? [redactProviderSecrets(rawResponse.promptFeedback.blockReasonMessage, this.config.apiKey)]
-          : [],
-      });
-    }
-
-    const finishReason = rawResponse.candidates?.[0]?.finishReason;
-    if (
-      finishReason !== undefined &&
-      finishReason !== 'STOP' &&
-      finishReason !== 'FINISH_REASON_UNSPECIFIED'
-    ) {
-      throw new QuestionInterpretationError({
-        code:
-          finishReason === 'MAX_TOKENS'
-            ? 'provider_malformed_json'
-            : 'provider_upstream_error',
-        providerId: this.providerId,
-        message: `Gemini did not complete structured generation cleanly (finishReason='${finishReason}').`,
-        retryable: false,
-        httpStatus: 502,
-        details: [`finishReason=${finishReason}`],
-      });
-    }
 
     const rawText = typeof rawResponse.text === 'string' ? rawResponse.text.trim() : '';
     if (!rawText) {
@@ -1073,6 +1247,9 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
               ...(usage.candidatesTokenCount !== undefined
                 ? { outputTokens: usage.candidatesTokenCount }
                 : {}),
+              ...(usage.thoughtsTokenCount !== undefined
+                ? { thoughtsTokens: usage.thoughtsTokenCount }
+                : {}),
               ...(usage.totalTokenCount !== undefined
                 ? { totalTokens: usage.totalTokenCount }
                 : {}),
@@ -1100,6 +1277,7 @@ export function createGeminiQuestionInterpreterFromEnv(
     timeoutMs: overrides.timeoutMs ?? envConfig.timeoutMs,
     maxAttempts: overrides.maxAttempts ?? envConfig.maxAttempts,
     maxOutputTokens: overrides.maxOutputTokens ?? envConfig.maxOutputTokens,
+    thinkingLevel: overrides.thinkingLevel ?? envConfig.thinkingLevel,
     ...(explicitAttemptOverride !== undefined
       ? { attemptTimeoutMs: explicitAttemptOverride }
       : {}),

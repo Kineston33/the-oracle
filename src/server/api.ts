@@ -1141,6 +1141,15 @@ export async function handleOracleApiRequest(
       }
 
       concurrencyState.active += 1;
+      const requestAbortController = new AbortController();
+      const handlePrematureClose = () => {
+        if (!res.writableFinished) {
+          requestAbortController.abort(
+            new Error('HTTP client disconnected before forecast response completed.'),
+          );
+        }
+      };
+      res.once('close', handlePrematureClose);
       try {
         const forecastClock = deps.now
           ? (): IsoDateTime => deps.now!()
@@ -1148,6 +1157,7 @@ export async function handleOracleApiRequest(
         const resultPayload = await executeForecastApiRequest(rawBody, {
           questionInterpreter: interpreterProvider,
           registry: deps.registry,
+          signal: requestAbortController.signal,
           ...(deps.forecastPipelineRunner !== undefined
             ? { pipelineRunner: deps.forecastPipelineRunner }
             : {}),
@@ -1162,9 +1172,12 @@ export async function handleOracleApiRequest(
             : {}),
           ...(forecastClock !== undefined ? { now: forecastClock } : {}),
         });
-        sendJson(res, resultPayload.statusCode, resultPayload.body, corsHeaders);
+        if (!res.writableEnded && !res.destroyed) {
+          sendJson(res, resultPayload.statusCode, resultPayload.body, corsHeaders);
+        }
         return;
       } finally {
+        res.off('close', handlePrematureClose);
         concurrencyState.active = Math.max(0, concurrencyState.active - 1);
       }
     }

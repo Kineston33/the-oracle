@@ -100,6 +100,7 @@ export interface ForecastServiceDeps {
   readonly serverPipelineRequestDefaults?: Partial<
     Omit<ForecastPipelineRequest, 'question' | 'questionId' | 'referenceTime'>
   >;
+  readonly signal?: AbortSignal;
   readonly now?: () => IsoDateTime;
 }
 
@@ -803,6 +804,7 @@ export async function executeForecastApiRequest(
     interpResult = await deps.questionInterpreter.interpretQuestion({
       question: trimmedQuestion,
       referenceTime,
+      ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
     });
   } catch (err) {
     if (err instanceof QuestionInterpretationError) {

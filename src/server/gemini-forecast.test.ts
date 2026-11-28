@@ -19,13 +19,17 @@ import type { OutcomeSpaceDescriptor } from './forecast-types.ts';
 import {
   DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS,
   DEFAULT_GEMINI_MAX_ATTEMPTS,
+  DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_RETRY_INITIAL_DELAY_MS,
   DEFAULT_GEMINI_RETRY_MAX_DELAY_MS,
+  DEFAULT_GEMINI_THINKING_LEVEL,
   DEFAULT_GEMINI_TIMEOUT_MS,
   GeminiQuestionInterpreter,
   MAX_GEMINI_MAX_ATTEMPTS,
+  MAX_GEMINI_MAX_OUTPUT_TOKENS,
   MAX_GEMINI_TIMEOUT_MS,
+  MIN_GEMINI_MAX_OUTPUT_TOKENS,
   MIN_GEMINI_TIMEOUT_MS,
   QuestionInterpretationError,
   createGeminiQuestionInterpreterFromEnv,
@@ -33,12 +37,16 @@ import {
   createTrustedEvidenceVerifier,
   createTrustedStructuralSymmetryVerifier,
   executeScientificMethod,
+  isGemini38FlashModel,
+  isGeminiDeprecatedSamplingModel,
   normalizeConditionNumber,
   normalizeConditionUnit,
+  normalizeGeminiThinkingLevel,
   readGeminiConfigFromEnv,
   redactProviderSecrets,
   redactSecrets,
   resolveCanonicalWithInterpretation,
+  supportsGeminiThinkingLevel,
   validateAndCanonicalizeCondition,
   validateQuestionInterpretationPayload,
   type ForecastPipelineRequest,
@@ -271,25 +279,38 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
       expect(cfg.model).toBe(DEFAULT_GEMINI_MODEL);
       expect(cfg.timeoutMs).toBe(DEFAULT_GEMINI_TIMEOUT_MS);
       expect(cfg.maxAttempts).toBe(DEFAULT_GEMINI_MAX_ATTEMPTS);
+      expect(cfg.maxOutputTokens).toBe(DEFAULT_GEMINI_MAX_OUTPUT_TOKENS);
+      expect(cfg.thinkingLevel).toBe(DEFAULT_GEMINI_THINKING_LEVEL);
 
       const clamped = readGeminiConfigFromEnv({
         GEMINI_MODEL: 'gemini-2.5-pro',
         GEMINI_TIMEOUT_MS: '9999999',
         GEMINI_MAX_ATTEMPTS: '99',
+        GEMINI_MAX_OUTPUT_TOKENS: '999999',
       });
       expect(clamped.model).toBe('gemini-2.5-pro');
       expect(clamped.timeoutMs).toBe(MAX_GEMINI_TIMEOUT_MS);
       expect(clamped.maxAttempts).toBe(MAX_GEMINI_MAX_ATTEMPTS);
+      expect(clamped.maxOutputTokens).toBe(MAX_GEMINI_MAX_OUTPUT_TOKENS);
+      expect(clamped.thinkingLevel).toBe('default');
 
       const minClamped = readGeminiConfigFromEnv({
         GEMINI_TIMEOUT_MS: '5',
         GEMINI_MAX_ATTEMPTS: '0',
+        GEMINI_MAX_OUTPUT_TOKENS: '10',
       });
       expect(minClamped.timeoutMs).toBe(MIN_GEMINI_TIMEOUT_MS);
       expect(minClamped.maxAttempts).toBe(1);
+      expect(minClamped.maxOutputTokens).toBe(MIN_GEMINI_MAX_OUTPUT_TOKENS);
 
       expect(() =>
         readGeminiConfigFromEnv({ GEMINI_MODEL: 'bad model name with spaces!' }),
+      ).toThrow(RangeError);
+      expect(() =>
+        readGeminiConfigFromEnv({
+          GEMINI_MODEL: 'gemini-3.8-flash',
+          GEMINI_THINKING_LEVEL: 'minimal',
+        }),
       ).toThrow(RangeError);
 
       const unconfigured = createGeminiQuestionInterpreterFromEnv({});
@@ -379,16 +400,22 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
 
       expect(capturedConfig?.model).toBe('gemini-3.8-flash');
       expect(capturedConfig?.timeoutMs).toBe(7500);
-      expect(capturedConfig?.attemptTimeoutMs).toBe(4500);
+      expect(capturedConfig?.attemptTimeoutMs).toBe(3375);
       expect(capturedConfig?.maxAttempts).toBe(2);
+      expect(capturedConfig?.maxOutputTokens).toBe(8192);
+      expect(capturedConfig?.thinkingLevel).toBe('low');
       expect(capturedParams?.model).toBe('gemini-3.8-flash');
-      expect(capturedParams?.config?.temperature).toBe(0);
+      expect(capturedParams?.config?.temperature).toBeUndefined();
+      expect(capturedParams?.config?.maxOutputTokens).toBe(8192);
+      expect(capturedParams?.config?.thinkingConfig).toEqual({
+        thinkingLevel: 'LOW',
+      });
       expect(capturedParams?.config?.responseMimeType).toBe('application/json');
       expect(capturedParams?.config?.responseJsonSchema).toBeDefined();
       expect(capturedParams?.config?.tools).toBeUndefined();
       // Single-layer retry ownership: SDK internal retryOptions MUST be pinned to 1
       expect(capturedParams?.config?.httpOptions?.retryOptions?.attempts).toBe(1);
-      expect(capturedParams?.config?.httpOptions?.timeout).toBe(4500);
+      expect(capturedParams?.config?.httpOptions?.timeout).toBe(3375);
       expect(result.model).toBe('gemini-3.8-flash');
       expect(result.tokenUsage).toEqual({
         promptTokens: 120,
@@ -457,8 +484,9 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
         expect(requestedUrls[0]).not.toContain('gemini-2.5-flash');
 
         const genCfg = requestedBodies[0]?.generationConfig as Record<string, unknown>;
-        expect(genCfg?.temperature).toBe(0);
-        expect(genCfg?.maxOutputTokens).toBe(1024);
+        expect(genCfg?.temperature).toBeUndefined();
+        expect(genCfg?.maxOutputTokens).toBe(8192);
+        expect(genCfg?.thinkingConfig).toEqual({ thinkingLevel: 'LOW' });
         expect(genCfg?.responseMimeType).toBe('application/json');
         expect(genCfg?.responseJsonSchema).toBeDefined();
         expect(requestedBodies[0]?.tools).toBeUndefined();
@@ -2779,36 +2807,48 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
   });
 
   describe('6. Bounded Resilience, Single-Layer Retries, Real Timeouts & Error Non-Fabrication', () => {
-    it('enforces bounded defaults (25s total <= 30s max, 15s attempt, 3 attempts), configurable attemptTimeoutMs, and single-layer retryOptions.attempts=1', () => {
-      expect(DEFAULT_GEMINI_TIMEOUT_MS).toBe(25_000);
-      expect(DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS).toBe(15_000);
+    it('enforces bounded defaults (28s total <= 30s max, 12.6s attempt, 8192 output tokens, low thinking, 3 attempts), configurable attemptTimeoutMs, and single-layer retryOptions.attempts=1', () => {
+      expect(DEFAULT_GEMINI_TIMEOUT_MS).toBe(28_000);
+      expect(DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS).toBe(12_600);
       expect(MAX_GEMINI_TIMEOUT_MS).toBe(30_000);
       expect(DEFAULT_GEMINI_MAX_ATTEMPTS).toBe(3);
       expect(MAX_GEMINI_MAX_ATTEMPTS).toBe(3);
+      expect(DEFAULT_GEMINI_MAX_OUTPUT_TOKENS).toBe(8_192);
+      expect(MAX_GEMINI_MAX_OUTPUT_TOKENS).toBe(65_536);
+      expect(MIN_GEMINI_MAX_OUTPUT_TOKENS).toBe(256);
+      expect(DEFAULT_GEMINI_THINKING_LEVEL).toBe('low');
       expect(DEFAULT_GEMINI_RETRY_INITIAL_DELAY_MS).toBe(600);
       expect(DEFAULT_GEMINI_RETRY_MAX_DELAY_MS).toBe(3_000);
 
       const defaults = readGeminiConfigFromEnv({});
-      expect(defaults.timeoutMs).toBe(25_000);
-      expect(defaults.attemptTimeoutMs).toBe(15_000);
+      expect(defaults.timeoutMs).toBe(28_000);
+      expect(defaults.attemptTimeoutMs).toBe(12_600);
       expect(defaults.maxAttempts).toBe(3);
+      expect(defaults.maxOutputTokens).toBe(8_192);
+      expect(defaults.thinkingLevel).toBe('low');
 
       const maxClamped = readGeminiConfigFromEnv({
         GEMINI_TIMEOUT_MS: '120000',
         GEMINI_ATTEMPT_TIMEOUT_MS: '99999',
         GEMINI_MAX_ATTEMPTS: '10',
+        GEMINI_MAX_OUTPUT_TOKENS: '200000',
       });
       expect(maxClamped.timeoutMs).toBe(30_000);
       expect(maxClamped.attemptTimeoutMs).toBe(30_000);
       expect(maxClamped.maxAttempts).toBe(3);
+      expect(maxClamped.maxOutputTokens).toBe(65_536);
 
       const customAttempt = readGeminiConfigFromEnv({
         GEMINI_TIMEOUT_MS: '30000',
         GEMINI_ATTEMPT_TIMEOUT_MS: '12000',
         GEMINI_MAX_ATTEMPTS: '3',
+        GEMINI_MAX_OUTPUT_TOKENS: '16384',
+        GEMINI_THINKING_LEVEL: 'medium',
       });
       expect(customAttempt.timeoutMs).toBe(30_000);
       expect(customAttempt.attemptTimeoutMs).toBe(12_000);
+      expect(customAttempt.maxOutputTokens).toBe(16_384);
+      expect(customAttempt.thinkingLevel).toBe('medium');
 
       const singleAttempt = readGeminiConfigFromEnv({
         GEMINI_TIMEOUT_MS: '20000',
@@ -3533,6 +3573,617 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
         expect(body.probabilityDistribution).toBeUndefined();
         expect(body.pipeline).toBeUndefined();
       }
+    });
+  });
+
+  describe('7. Stage 2B-2B — Output Token Capacity, Thinking Level, MAX_TOKENS Recovery, 504 Recovery, Client Disconnect & Ledger Immutability', () => {
+    it('supports complete valid structured responses exceeding 1,024 combined thinking+output tokens with gemini-3.8-flash thinkingLevel=LOW and omits deprecated temperature', async () => {
+      const requestedBodies: Array<Record<string, unknown>> = [];
+      const originalFetch = globalThis.fetch;
+
+      // Realistic large structured JSON output (~2.6KB) plus 1,250 thought tokens (> 1,024 old cap!)
+      const largeStructuredJson = buildValidGeminiJsonPayload({
+        isForecastableProposition: true,
+        canonicalQuestionDraft:
+          'Will an international treaty enforce binding global aviation carbon pricing before the end of 2032 according to the United Nations Framework Convention on Climate Change?',
+        category: 'climate',
+        categoryRationale:
+          'International aviation emissions treaty falls directly under global climate policy.',
+        subject: {
+          id: 'international-aviation-carbon-pricing-treaty',
+          label: 'Binding global aviation carbon pricing treaty',
+          namespace: 'subject',
+          resolved: true,
+          ambiguityNote: null,
+        },
+        event: {
+          id: 'treaty-enforcement',
+          label: 'Legally binding enforcement of global aviation carbon pricing',
+          namespace: 'event',
+          resolved: true,
+          ambiguityNote: null,
+        },
+        condition: {
+          id: 'non-categorical-event',
+          label: 'Binding treaty enters into legal force',
+          operator: 'binary-occurrence',
+          thresholdValue: null,
+          unit: null,
+          resolved: true,
+          ambiguityNote: null,
+        },
+        geographicScope: {
+          id: 'global',
+          label: 'Global',
+          namespace: 'scope',
+          resolved: true,
+          ambiguityNote: null,
+        },
+        timeHorizon: {
+          label: 'Before end of 2032',
+          startsAt: '2026-01-01T00:00:00Z',
+          endsAt: '2032-12-31T23:59:59Z',
+          year: 2032,
+          resolved: true,
+          ambiguityNote: null,
+        },
+        resolutionDate: {
+          isoDateTime: '2032-12-31T23:59:59Z',
+          resolved: true,
+          ambiguityNote: null,
+        },
+        decidingAuthority: {
+          id: 'unfccc',
+          label: 'United Nations Framework Convention on Climate Change (UNFCCC)',
+          namespace: 'authority',
+          resolved: true,
+          ambiguityNote: null,
+        },
+        ambiguousComponents: [
+          {
+            component: 'condition',
+            reason: 'Minimum carbon price floor per tonne is unspecified in question.',
+          },
+          {
+            component: 'event',
+            reason: 'Entry into force vs. provisional CORSIA expansion scope.',
+          },
+        ],
+        clarifyingQuestions: [
+          'Does enforcement require ratification by a specific share of ICAO traffic?',
+          'Is there a minimum carbon price threshold per tonne CO2?',
+        ],
+        normalizedSearchQuery:
+          'UNFCCC ICAO global aviation carbon pricing binding treaty 2032',
+        interpretationLimitations: [
+          'Linguistic decomposition only; asserts no treaty likelihood.',
+          'Carbon price floor requires explicit specification if quantitative.',
+        ],
+      });
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          const rawBody =
+            typeof init?.body === 'string'
+              ? init.body
+              : input instanceof Request
+                ? await input.clone().text()
+                : '{}';
+          requestedBodies.push(JSON.parse(rawBody) as Record<string, unknown>);
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [{ text: JSON.stringify(largeStructuredJson) }],
+                  },
+                  finishReason: 'STOP',
+                },
+              ],
+              usageMetadata: {
+                promptTokenCount: 1_850,
+                candidatesTokenCount: 1_180,
+                thoughtsTokenCount: 1_250,
+                totalTokenCount: 4_280,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        });
+
+      try {
+        expect(supportsGeminiThinkingLevel('gemini-3.8-flash')).toBe(true);
+        expect(isGemini38FlashModel('gemini-3.8-flash')).toBe(true);
+        expect(isGeminiDeprecatedSamplingModel('gemini-3.8-flash')).toBe(true);
+        expect(supportsGeminiThinkingLevel('gemini-2.5-flash')).toBe(false);
+        expect(isGeminiDeprecatedSamplingModel('gemini-2.5-flash')).toBe(false);
+        expect(normalizeGeminiThinkingLevel(undefined, 'gemini-3.8-flash')).toBe('low');
+        expect(normalizeGeminiThinkingLevel(undefined, 'gemini-2.5-flash')).toBe('default');
+
+        const interpreter = createGeminiQuestionInterpreterFromEnv(
+          {
+            GEMINI_API_KEY: 'AIzaSyFakeLargeOutputTokenTestKey12345',
+          },
+          { now: () => FIXED_NOW },
+        );
+        const result = await interpreter.interpretQuestion({
+          question:
+            'Will an international treaty enforce binding global aviation carbon pricing before the end of 2032 according to the United Nations Framework Convention on Climate Change?',
+          referenceTime: FIXED_NOW,
+        });
+
+        expect(result.tokenUsage).toEqual({
+          promptTokens: 1_850,
+          outputTokens: 1_180,
+          thoughtsTokens: 1_250,
+          totalTokens: 4_280,
+        });
+        expect(result.interpretation.decidingAuthority.id).toBe('unfccc');
+        expect(result.interpretation.condition.operator).toBe('binary-occurrence');
+
+        const genCfg = requestedBodies[0]?.generationConfig as Record<string, unknown>;
+        expect(genCfg?.maxOutputTokens).toBe(8_192);
+        expect(genCfg?.thinkingConfig).toEqual({ thinkingLevel: 'LOW' });
+        expect(genCfg?.temperature).toBeUndefined();
+
+        // Legacy Gemini 2.5 keeps temperature: 0 and omits thinkingConfig by default
+        const legacyInterp = createGeminiQuestionInterpreterFromEnv(
+          {
+            GEMINI_API_KEY: 'AIzaSyFakeLegacy25ModelKeyForUnitTest12',
+            GEMINI_MODEL: 'gemini-2.5-flash',
+          },
+          { now: () => FIXED_NOW },
+        );
+        await legacyInterp.interpretQuestion({
+          question:
+            'Will an international treaty enforce binding global aviation carbon pricing before the end of 2032 according to the United Nations Framework Convention on Climate Change?',
+          referenceTime: FIXED_NOW,
+        });
+        const legacyCfg = requestedBodies[1]?.generationConfig as Record<string, unknown>;
+        expect(legacyCfg?.temperature).toBe(0);
+        expect(legacyCfg?.thinkingConfig).toBeUndefined();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('performs at most ONE bounded MAX_TOKENS escalation retry (never accepting truncated JSON) and recovers cleanly when retry returns STOP', async () => {
+      const requestedBodies: Array<Record<string, unknown>> = [];
+      const originalFetch = globalThis.fetch;
+      let calls = 0;
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          calls += 1;
+          const rawBody =
+            typeof init?.body === 'string'
+              ? init.body
+              : input instanceof Request
+                ? await input.clone().text()
+                : '{}';
+          requestedBodies.push(JSON.parse(rawBody) as Record<string, unknown>);
+
+          if (calls === 1) {
+            return new Response(
+              JSON.stringify({
+                candidates: [
+                  {
+                    content: {
+                      role: 'model',
+                      parts: [{ text: '{"isForecastableProposition":true,"canonical' }],
+                    },
+                    finishReason: 'MAX_TOKENS',
+                  },
+                ],
+                usageMetadata: {
+                  promptTokenCount: 1_500,
+                  candidatesTokenCount: 15,
+                  thoughtsTokenCount: 1_009,
+                  totalTokenCount: 2_524,
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [{ text: JSON.stringify(buildValidGeminiJsonPayload()) }],
+                  },
+                  finishReason: 'STOP',
+                },
+              ],
+              usageMetadata: {
+                promptTokenCount: 1_500,
+                candidatesTokenCount: 380,
+                thoughtsTokenCount: 420,
+                totalTokenCount: 2_300,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        });
+
+      try {
+        const interpreter = createGeminiQuestionInterpreterFromEnv(
+          {
+            GEMINI_API_KEY: 'AIzaSyFakeMaxTokensRecoveryKey1234567',
+            GEMINI_MAX_OUTPUT_TOKENS: '1024',
+            GEMINI_THINKING_LEVEL: 'medium',
+            GEMINI_MAX_ATTEMPTS: '3',
+          },
+          { now: () => FIXED_NOW },
+        );
+
+        const res = await interpreter.interpretQuestion({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          referenceTime: FIXED_NOW,
+        });
+
+        expect(calls).toBe(2);
+        expect(res.model).toBe('gemini-3.8-flash');
+        expect(res.interpretation.subject.id).toBe('battery-storage');
+        // Attempt 1 used configured 1024 + MEDIUM; Attempt 2 escalated safely to 2048 + LOW
+        const cfg1 = requestedBodies[0]?.generationConfig as Record<string, unknown>;
+        const cfg2 = requestedBodies[1]?.generationConfig as Record<string, unknown>;
+        expect(cfg1?.maxOutputTokens).toBe(1_024);
+        expect(cfg1?.thinkingConfig).toEqual({ thinkingLevel: 'MEDIUM' });
+        expect(cfg2?.maxOutputTokens).toBe(2_048);
+        expect(cfg2?.thinkingConfig).toEqual({ thinkingLevel: 'LOW' });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('stops after at most one MAX_TOKENS escalation when truncation persists, rejects truncated JSON even if syntactically parseable, and never mutates official ledger', async () => {
+      const originalFetch = globalThis.fetch;
+      let calls = 0;
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          calls += 1;
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    // Even if payload text happens to parse, finishReason=MAX_TOKENS MUST NEVER be accepted
+                    parts: [{ text: JSON.stringify(buildValidGeminiJsonPayload()) }],
+                  },
+                  finishReason: 'MAX_TOKENS',
+                },
+              ],
+              usageMetadata: {
+                promptTokenCount: 1_500,
+                candidatesTokenCount: 600,
+                thoughtsTokenCount: 7_592,
+                totalTokenCount: 9_692,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        });
+
+      try {
+        const officialRecord: PredictionRecord = {
+          ...predictionRecords[0]!,
+          id: 'ORC-2026-0999',
+          demo: false,
+        };
+        const registry = createStubRegistry({ officialRecords: [officialRecord] });
+        const beforeLedger = await registry.listOfficialPredictions();
+
+        const interpreter = createGeminiQuestionInterpreterFromEnv(
+          {
+            GEMINI_API_KEY: 'AIzaSyFakePersistentMaxTokensKey12345',
+            GEMINI_MAX_OUTPUT_TOKENS: '8192',
+            GEMINI_MAX_ATTEMPTS: '3',
+          },
+          { now: () => FIXED_NOW },
+        );
+
+        const { baseUrl, close } = await startTestHttpServer({
+          registry,
+          now: () => FIXED_NOW,
+          questionInterpreter: interpreter,
+          forecastHarvestDefaults: { skipRemoteHarvest: true },
+        });
+        cleanups.push(close);
+
+        const res = await originalFetch(`${baseUrl}/v1/forecasts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          }),
+        });
+
+        // Must stop after 1 initial attempt + 1 bounded escalation retry (=2, never 3!)
+        expect(calls).toBe(2);
+        expect(res.status).toBe(502);
+        const body = (await res.json()) as {
+          outcomeKind: string;
+          error: string;
+          retryable: boolean;
+          details: string[];
+          pipelineInvoked: boolean;
+          isEmpiricalForecast?: unknown;
+          probabilityDistribution?: unknown;
+          pipeline?: unknown;
+        };
+        expect(body.outcomeKind).toBe('provider-failure');
+        expect(body.error).toBe('provider_malformed_json');
+        expect(body.retryable).toBe(false);
+        expect(body.pipelineInvoked).toBe(false);
+        expect(body.isEmpiricalForecast).toBeUndefined();
+        expect(body.probabilityDistribution).toBeUndefined();
+        expect(body.pipeline).toBeUndefined();
+        expect(body.details).toContain('finishReason=MAX_TOKENS');
+        expect(body.details).toContain('maxOutputTokens=16384');
+        expect(body.details).toContain('thoughtsTokens=7592');
+        expect(body.details).toContain('maxTokensRecovery=exhausted');
+
+        // At ceiling 65,536 with low thinking, fails immediately on Attempt 1 (no wasted retry)
+        calls = 0;
+        const ceilingInterp = createGeminiQuestionInterpreterFromEnv(
+          {
+            GEMINI_API_KEY: 'AIzaSyFakeCeilingMaxTokensKey1234567',
+            GEMINI_MAX_OUTPUT_TOKENS: '65536',
+            GEMINI_MAX_ATTEMPTS: '3',
+          },
+          { now: () => FIXED_NOW },
+        );
+        await expect(
+          ceilingInterp.interpretQuestion({
+            question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+            referenceTime: FIXED_NOW,
+          }),
+        ).rejects.toMatchObject({
+          code: 'provider_malformed_json',
+          httpStatus: 502,
+          retryable: false,
+        });
+        expect(calls).toBe(1);
+
+        const afterLedger = await registry.listOfficialPredictions();
+        expect(afterLedger).toEqual(beforeLedger);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('recovers from transient HTTP 504 gateway timeout and fails closed with 504 provider_timeout on persistent HTTP 504 without fabricating forecasts or mutating ledger', async () => {
+      const originalFetch = globalThis.fetch;
+      let calls = 0;
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          calls += 1;
+          if (calls === 1) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: 504,
+                  message: 'Deadline expired before operation could complete.',
+                  status: 'DEADLINE_EXCEEDED',
+                },
+              }),
+              { status: 504, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [{ text: JSON.stringify(buildValidGeminiJsonPayload()) }],
+                  },
+                  finishReason: 'STOP',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        });
+
+      try {
+        const recovering = createGeminiQuestionInterpreterFromEnv(
+          {
+            GEMINI_API_KEY: 'AIzaSyFake504RecoveryKeyForTests123456',
+            GEMINI_MAX_ATTEMPTS: '3',
+          },
+          {
+            now: () => FIXED_NOW,
+            sleep: async () => {},
+            random: () => 0.5,
+          },
+        );
+        const ok = await recovering.interpretQuestion({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          referenceTime: FIXED_NOW,
+        });
+        expect(calls).toBe(2);
+        expect(ok.interpretation.subject.id).toBe('battery-storage');
+
+        // Persistent HTTP 504 across all 3 attempts -> 504 provider_timeout on POST /v1/forecasts
+        calls = 0;
+        fetchSpy.mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          calls += 1;
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 504,
+                message: 'Upstream deadline exceeded.',
+                status: 'DEADLINE_EXCEEDED',
+              },
+            }),
+            { status: 504, headers: { 'Content-Type': 'application/json' } },
+          );
+        });
+
+        const officialRecord: PredictionRecord = {
+          ...predictionRecords[0]!,
+          id: 'ORC-2026-0888',
+          demo: false,
+        };
+        const registry = createStubRegistry({ officialRecords: [officialRecord] });
+        const beforeLedger = await registry.listOfficialPredictions();
+
+        const { baseUrl, close } = await startTestHttpServer({
+          registry,
+          now: () => FIXED_NOW,
+          questionInterpreter: recovering,
+          forecastHarvestDefaults: { skipRemoteHarvest: true },
+        });
+        cleanups.push(close);
+
+        const failRes = await originalFetch(`${baseUrl}/v1/forecasts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          }),
+        });
+        expect(calls).toBe(3);
+        expect(failRes.status).toBe(504);
+        const failBody = (await failRes.json()) as Record<string, unknown>;
+        expect(failBody.outcomeKind).toBe('provider-failure');
+        expect(failBody.error).toBe('provider_timeout');
+        expect(failBody.retryable).toBe(true);
+        expect(failBody.pipelineInvoked).toBe(false);
+        expect(failBody.isEmpiricalForecast).toBeUndefined();
+        expect(failBody.probabilityDistribution).toBeUndefined();
+        expect(failBody.pipeline).toBeUndefined();
+
+        const afterLedger = await registry.listOfficialPredictions();
+        expect(afterLedger).toEqual(beforeLedger);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('propagates HTTP client premature disconnect AbortSignal through POST /v1/forecasts to cancel in-flight Gemini retries', async () => {
+      const capturedSignals: AbortSignal[] = [];
+      let inFlightResolve: (() => void) | null = null;
+      const inFlightStarted = new Promise<void>((resolve) => {
+        inFlightResolve = resolve;
+      });
+      let sawAbortEvent = false;
+      let calls = 0;
+
+      const hangingInterpreter = new GeminiQuestionInterpreter({
+        apiKey: 'AIzaSyFakeDisconnectAbortTestKey12345',
+        timeoutMs: 20_000,
+        attemptTimeoutMs: 10_000,
+        maxAttempts: 3,
+        client: createMockGeminiClient(async (params) => {
+          calls += 1;
+          const sig = params.config?.abortSignal;
+          if (sig) {
+            capturedSignals.push(sig);
+            sig.addEventListener(
+              'abort',
+              () => {
+                sawAbortEvent = true;
+              },
+              { once: true },
+            );
+          }
+          inFlightResolve?.();
+          await new Promise<never>((_resolve, reject) => {
+            sig?.addEventListener(
+              'abort',
+              () => reject(new Error('aborted on disconnect')),
+              { once: true },
+            );
+          });
+          throw new Error('unreachable');
+        }),
+      });
+
+      const { baseUrl, close } = await startTestHttpServer({
+        registry: createStubRegistry(),
+        now: () => FIXED_NOW,
+        questionInterpreter: hangingInterpreter,
+        forecastHarvestDefaults: { skipRemoteHarvest: true },
+      });
+      cleanups.push(close);
+
+      const clientController = new AbortController();
+      const pendingFetch = fetch(`${baseUrl}/v1/forecasts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+        }),
+        signal: clientController.signal,
+      }).catch((err: unknown) => err);
+
+      await inFlightStarted;
+      clientController.abort();
+      await pendingFetch;
+
+      // Wait briefly for server socket 'close' propagation
+      await new Promise((r) => setTimeout(r, 50));
+      expect(calls).toBe(1);
+      expect(sawAbortEvent).toBe(true);
+      expect(capturedSignals[0]?.aborted).toBe(true);
     });
   });
 });

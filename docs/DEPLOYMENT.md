@@ -216,18 +216,20 @@ When started via `npm start` (`node build/server/index.js`) or
 - **No secret leakage in logs**: startup and shutdown logs redact any
   `postgres://` / `postgresql://` URIs, `password=` tokens, bearer tokens, and
   Google/Gemini API keys via `redactSecrets()` and `redactProviderSecrets()`.
-- **Server-side AI question interpretation (`GEMINI_API_KEY`, `GEMINI_MODEL`)**:
-  - `POST /v1/forecasts` uses `@google/genai` strictly on the Node.js server
-    (default model `gemini-3.8-flash`, configurable via `GEMINI_MODEL`) via
-    `models.generateContent` with `responseMimeType: "application/json"` and
-    `responseJsonSchema` to decompose natural-language questions into canonical
-    proposition candidates and never allows Gemini to invent evidence,
-    observations, or probabilities.
-  - **No silent model fallback**: if `GEMINI_MODEL` (or default
-    `gemini-3.8-flash`) is unavailable, unknown, deprecated, or rejects
-    `generateContent` structured JSON schema output, the server never falls back
-    to an older model and returns an explicit provider failure (`HTTP 502`,
-    `outcomeKind: "provider-failure"`, `error: "provider_model_unavailable"`).
+  - **Server-side AI question interpretation (`GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_MAX_OUTPUT_TOKENS`, `GEMINI_THINKING_LEVEL`)**:
+    - `POST /v1/forecasts` uses `@google/genai` strictly on the Node.js server
+      (default model `gemini-3.8-flash`, configurable via `GEMINI_MODEL`) via
+      `models.generateContent` with `responseMimeType: "application/json"`,
+      `responseJsonSchema`, bounded `maxOutputTokens` (default `8192`, clamped
+      `256..65536` since Gemini `maxOutputTokens` caps combined thinking +
+      output tokens), and `thinkingConfig: { thinkingLevel: "LOW" }` on Gemini
+      3+/4+ models (avoiding default `MEDIUM` thinking token overhead and
+      omitting deprecated `temperature` on Gemini 3.6+/3.8+).
+    - **No silent model fallback**: if `GEMINI_MODEL` (or default
+      `gemini-3.8-flash`) is unavailable, unknown, deprecated, or rejects
+      `generateContent` structured JSON schema output, the server never falls back
+      to an older model and returns an explicit provider failure (`HTTP 502`,
+      `outcomeKind: "provider-failure"`, `error: "provider_model_unavailable"`).
   - **Pending frontend integration**: frontend Explore integration
     (`src/pages/Explore.tsx` invoking `POST /v1/forecasts`) remains a separate
     pending stage.
@@ -340,9 +342,11 @@ and CI workflows using placeholder formats only:
 | Backend runtime (`src/server/index.ts`) | `DATABASE_URL` | Required when running backend | PostgreSQL 16+ connection string for the restricted `oracle_app` runtime role, e.g. `postgresql://oracle_app:<password>@<host>/<dbname>?sslmode=require` |
 | Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_API_KEY` | Optional (required for AI question interpretation on `POST /v1/forecasts`) | Server-only Google Gemini API key (`<your-gemini-api-key>`). Set on Render **Environment** as a secret variable; never prefix with `VITE_` or commit real keys. When unset, archive/deterministic features continue running safely and AI forecasting explicitly reports unavailable |
 | Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_MODEL` | Optional (default `gemini-3.8-flash`) | Gemini model identifier supporting `generateContent` + structured JSON schema output for canonical question parsing, e.g. `gemini-3.8-flash`. No silent fallback to older models occurs if the configured model is unavailable |
-| Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_TIMEOUT_MS` | Optional (default `25000`, clamped `1000..30000`) | Total server-side request deadline in milliseconds per Gemini interpretation call (covers all retry attempts and backoff delays, capped at `30000` ms) |
-| Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_ATTEMPT_TIMEOUT_MS` | Optional (default `round(GEMINI_TIMEOUT_MS * 0.6)` = `15000` when `GEMINI_MAX_ATTEMPTS >= 2`, or `GEMINI_TIMEOUT_MS` when `1`; clamped `1000..GEMINI_TIMEOUT_MS`) | Fresh per-attempt HTTP timeout in milliseconds so a single stalled Gemini upstream attempt fails fast enough for bounded retries to run within `GEMINI_TIMEOUT_MS` |
+| Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_TIMEOUT_MS` | Optional (default `28000`, clamped `1000..30000`) | Total server-side request deadline in milliseconds per Gemini interpretation call (covers all retry attempts and backoff delays, capped at `30000` ms) |
+| Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_ATTEMPT_TIMEOUT_MS` | Optional (default `round(GEMINI_TIMEOUT_MS * 0.45)` = `12600` when `GEMINI_MAX_ATTEMPTS >= 2`, or `GEMINI_TIMEOUT_MS` when `1`; clamped `1000..GEMINI_TIMEOUT_MS`) | Fresh per-attempt HTTP timeout in milliseconds so a single stalled Gemini upstream attempt fails fast enough for bounded retries to run within `GEMINI_TIMEOUT_MS` |
 | Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_MAX_ATTEMPTS` | Optional (default `3`, clamped `1..3`) | Maximum bounded attempts per Gemini request (`GeminiQuestionInterpreter` owns retries with equal-jitter exponential backoff `600..3000` ms; `@google/genai` SDK `retryOptions.attempts` is pinned to `1` so retries never multiply across layers) |
+| Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_MAX_OUTPUT_TOKENS` | Optional (default `8192`, clamped `256..65536`) | Maximum output token budget passed to Gemini (`gemini-3.8-flash` caps combined `thoughtsTokenCount + candidatesTokenCount` up to `65536`). If `finishReason='MAX_TOKENS'` occurs on an earlier attempt with headroom below `65536`, at most one bounded doubling retry is attempted within the remaining global deadline; truncated JSON is never accepted |
+| Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_THINKING_LEVEL` | Optional (default `low` on Gemini 3+/4+; `default` on older models; allowed: `low`, `medium`, `high`, `minimal`, `default`) | Thinking effort configured via `thinkingConfig.thinkingLevel`. `gemini-3.8-flash` defaults to `low` for predictable structured-JSON latency and token headroom, and rejects unsupported `minimal` |
 | Backend runtime (`src/server/index.ts`) | `PORT` | Optional (default `3001`) | TCP port for the Node.js HTTP read API & static SPA server |
 | Backend runtime (`src/server/index.ts`) | `HOST` | Optional (default `0.0.0.0`) | Bind address for the Node.js HTTP read API & static SPA server |
 | Backend runtime (`src/server/index.ts`) | `ORACLE_PUBLICATION_TOKEN` | Optional (fail-closed if unset) | High-entropy bearer secret (>= 16 chars) authorizing trusted server-side calls to `POST /v1/publications` and `POST /v1/predictions/:id/events` |
