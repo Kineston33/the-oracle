@@ -1,0 +1,77 @@
+name: Verify Production Forecast Flow (Manual)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-forecast-production
+  cancel-in-progress: false
+
+jobs:
+  verify_forecast_production:
+    name: Verify Live Render POST /v1/forecasts (Zero Mocks, Read-Only)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Verify manual workflow_dispatch trigger
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" != "workflow_dispatch" ]; then
+            echo "::error::This workflow can only be executed manually via workflow_dispatch."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run live production forecast verifier against fixed Render URL
+        run: |
+          set -uo pipefail
+          REPORT_FILE="$(mktemp)"
+          trap 'rm -f "${REPORT_FILE}"' EXIT
+
+          set +e
+          npm run verify:forecast:prod -- --url https://the-oracle-wiq1.onrender.com 2>&1 | tee "${REPORT_FILE}"
+          EXIT_CODE="${PIPESTATUS[0]}"
+          set -e
+
+          {
+            echo "## THE ORACLE — Verificación de Producción (\`POST /v1/forecasts\`)"
+            echo ""
+            if [ "${EXIT_CODE}" -eq 0 ]; then
+              echo "**Resultado final:** PASSED (exit code 0)"
+            else
+              echo "**Resultado final:** FAILED (exit code ${EXIT_CODE})"
+            fi
+            echo ""
+            echo "**Servicio objetivo fijo:** \`https://the-oracle-wiq1.onrender.com\`"
+            echo "**Modo:** Real HTTP sin mocks, de solo lectura (sin publicaciones oficiales ni secretos en GitHub)"
+            echo ""
+            echo '```text'
+            cat "${REPORT_FILE}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          if [ "${EXIT_CODE}" -eq 0 ]; then
+            echo "::notice::Live production forecast verification PASSED for https://the-oracle-wiq1.onrender.com."
+          else
+            echo "::error::Live production forecast verification FAILED (exit code ${EXIT_CODE}). Review the full report in the workflow logs and job summary."
+          fi
+
+          exit "${EXIT_CODE}"

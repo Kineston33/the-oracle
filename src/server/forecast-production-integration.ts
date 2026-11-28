@@ -105,6 +105,7 @@ export interface ForecastProductionVerificationReport {
   readonly finishedAt: string;
   readonly durationMs: number;
   readonly passed: boolean;
+  readonly abortedAtPreflight: boolean;
   readonly expectedModel: string;
   readonly observedService: {
     readonly protocolVersion: string | null;
@@ -855,6 +856,99 @@ export async function verifyForecastProductionIntegration(
   });
 
   // ---------------------------------------------------------------------------
+  // Preflight Readiness Gate — Stop BEFORE any POST or Gemini requests if
+  // /v1/health or /v1/forecasts/status failed.
+  // ---------------------------------------------------------------------------
+  const preflightFailed = healthErrors.length > 0 || statusErrors.length > 0;
+  if (preflightFailed) {
+    const abortReason =
+      'Aborted at preflight before POST requests: /v1/health or /v1/forecasts/status failed (zero Gemini calls executed)';
+    const skippedChecks: Array<{ id: string; name: string }> = [
+      {
+        id: 'ledger-baseline-before',
+        name: 'GET /v1/predictions?includeDemo=false baseline snapshot',
+      },
+      {
+        id: 'http-input-validation-contract',
+        name: 'POST /v1/forecasts HTTP input validation, anti-SSRF, & trust-boundary rejections',
+      },
+      {
+        id: 'real-gemini-to-pipeline-quantitative',
+        name: 'Real Gemini -> canonical identity -> scientific pipeline (quantitative question)',
+      },
+      {
+        id: 'real-gemini-to-pipeline-non-quantitative',
+        name: 'Real Gemini -> canonical identity -> scientific pipeline (non-quantitative question)',
+      },
+      {
+        id: 'real-gemini-incomplete-abstention',
+        name: 'Real Gemini incomplete/ambiguous question fail-closed abstention check',
+      },
+      {
+        id: 'real-gemini-non-forecastable-rejection',
+        name: 'Real Gemini non-forecastable input fail-closed rejection check',
+      },
+      {
+        id: 'ledger-immutability-post-run',
+        name: 'GET /v1/predictions?includeDemo=false post-run zero-publication check',
+      },
+    ];
+    for (const sc of skippedChecks) {
+      checks.push({
+        id: sc.id,
+        name: sc.name,
+        status: 'skipped',
+        httpStatus: null,
+        durationMs: 0,
+        outcomeKind: null,
+        summary: abortReason,
+        details: { abortedAtPreflight: true },
+      });
+    }
+    checks.push({
+      id: 'provider-and-pipeline-fault-injection-boundary',
+      name: 'Provider & scientific pipeline fault-injection boundary (live production read-only)',
+      status: 'not-executed-read-only-prod',
+      httpStatus: null,
+      durationMs: 0,
+      outcomeKind: null,
+      summary:
+        'Live production Render environment variables and internal executors are never modified; simulated 429/502/504 provider failures and 422/500 scientific pipeline failures are verified in local real-PostgreSQL HTTP integration tests.',
+      details: {
+        readOnlyProductionTarget: true,
+        abortedAtPreflight: true,
+      },
+    });
+
+    const finishedAt = nowFn();
+    const durationMs = Math.max(0, Date.now() - startedMs);
+    return Object.freeze({
+      suiteVersion: '1.0.0',
+      mode: 'real-http-production-verifier',
+      mocksUsed: false,
+      targetBaseUrl,
+      startedAt,
+      finishedAt,
+      durationMs,
+      passed: false,
+      abortedAtPreflight: true,
+      expectedModel,
+      observedService,
+      ledgerBaseline: {
+        officialCountBefore: null,
+        officialCountAfter: null,
+        mutated: null,
+      },
+      secretLeaksDetected,
+      checks: Object.freeze(checks),
+      limitations: Object.freeze([
+        'Verification halted at preflight (/v1/health or /v1/forecasts/status failed); no POST /v1/forecasts calls or Gemini requests were executed.',
+        'Live production verification cannot force upstream Gemini HTTP 429/502/504 or scientific pipeline runtime faults without altering Render configuration; those error paths are verified in automated real-PostgreSQL local HTTP integration tests.',
+      ]),
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // 3. Official Ledger Baseline Snapshot (GET /v1/predictions?includeDemo=false)
   // ---------------------------------------------------------------------------
   const ledgerBeforeRes = await performHttpJsonRequest(
@@ -1455,6 +1549,7 @@ export async function verifyForecastProductionIntegration(
     finishedAt,
     durationMs,
     passed,
+    abortedAtPreflight: false,
     expectedModel,
     observedService,
     ledgerBaseline: {
@@ -1474,14 +1569,23 @@ export async function verifyForecastProductionIntegration(
 export function formatProductionVerificationReport(
   report: ForecastProductionVerificationReport,
 ): string {
+  const ledgerLine =
+    report.ledgerBaseline.mutated === null
+      ? 'not-checked (aborted at preflight before POST probes)'
+      : `${String(report.ledgerBaseline.mutated)} (officialCount ${String(report.ledgerBaseline.officialCountBefore)} -> ${String(report.ledgerBaseline.officialCountAfter)})`;
+  const preflightLine = report.abortedAtPreflight
+    ? 'ABORTED before POST calls (/v1/health or /v1/forecasts/status failed; zero Gemini calls consumed)'
+    : 'PASSED (/v1/health & /v1/forecasts/status ready)';
+
   const lines: string[] = [
     `THE ORACLE — Production Forecast Integration Verification (v${report.suiteVersion})`,
     `Target:          ${report.targetBaseUrl}`,
     `Mocks used:      ${String(report.mocksUsed)}`,
+    `Preflight gate:  ${preflightLine}`,
     `Expected model:  ${report.expectedModel}`,
     `Observed model:  ${String(report.observedService.geminiModel)} (status=${String(report.observedService.geminiStatus)}, configured=${String(report.observedService.geminiConfigured)})`,
     `Pipeline:        ${String(report.observedService.scientificPipelineVersion)} (available=${String(report.observedService.scientificPipelineAvailable)})`,
-    `Ledger mutated:  ${String(report.ledgerBaseline.mutated)} (officialCount ${String(report.ledgerBaseline.officialCountBefore)} -> ${String(report.ledgerBaseline.officialCountAfter)})`,
+    `Ledger mutated:  ${ledgerLine}`,
     `Secret leaks:    ${report.secretLeaksDetected}`,
     `Result:          ${report.passed ? 'PASSED' : 'FAILED'} (${report.durationMs} ms)`,
     '',

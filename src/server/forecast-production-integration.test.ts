@@ -34,6 +34,7 @@ import { startEmbeddedPostgres16, type EmbeddedPostgresCluster } from './embedde
 import type { OutcomeSpaceDescriptor } from './forecast-types.ts';
 import {
   DEFAULT_GEMINI_MODEL,
+  FORECAST_PIPELINE_VERSION,
   GeminiQuestionInterpreter,
   PostgresPublicationRegistry,
   createTrustedEvidenceVerifier,
@@ -536,6 +537,7 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
     });
 
     expect(report.mocksUsed).toBe(false);
+    expect(report.abortedAtPreflight).toBe(false);
     expect(report.checks.filter((c) => c.status === 'failed')).toEqual([]);
     expect(report.passed).toBe(true);
     expect(report.secretLeaksDetected).toBe(0);
@@ -574,13 +576,14 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
     expect(faultBoundary?.status).toBe('not-executed-read-only-prod');
 
     const formatted = formatProductionVerificationReport(report);
+    expect(formatted).toContain('Preflight gate:  PASSED');
     expect(formatted).toContain('Result:          PASSED');
 
     const countsAfter = await readLedgerRowCounts();
     expect(countsAfter).toEqual(countsBefore);
   });
 
-  it('3. fails closed in verifyForecastProductionIntegration on skipped-offline, wrong model, provider error, pipeline error, fabricated empirical claim, ledger mutation, or secret leak', async () => {
+  it('3. halts before any POST/Gemini calls when /v1/health or /v1/forecasts/status preflight fails, and fails closed on skipped-offline, provider/pipeline faults, or secret leaks', async () => {
     // 3a. Default production mode MUST fail when EvidenceHarvester is skipped-offline
     const interpreter = new GeminiQuestionInterpreter({
       apiKey: 'AIzaSyFakeTestKeyForStrictProdCheck002',
@@ -604,6 +607,7 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
       expectedModel: DEFAULT_GEMINI_MODEL,
       includeSecondaryProbe: false,
     });
+    expect(strictFailReport.abortedAtPreflight).toBe(false);
     expect(strictFailReport.passed).toBe(false);
     expect(
       strictFailReport.checks.find(
@@ -618,13 +622,105 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
       allowSkippedRemoteHarvest: true,
       includeSecondaryProbe: false,
     });
+    expect(offlineOptInReport.abortedAtPreflight).toBe(false);
     expect(
       offlineOptInReport.checks.filter((c) => c.status === 'failed'),
     ).toEqual([]);
     expect(offlineOptInReport.passed).toBe(true);
 
-    // 3b. Wrong model + pipeline unavailable + provider error + secret leak via custom fetch
-    const badFetch: typeof globalThis.fetch = async (input, init) => {
+    // 3b. Preflight /v1/health failure halts BEFORE any POST /v1/forecasts calls
+    const healthFailMethods: string[] = [];
+    const healthFailFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      healthFailMethods.push(`${method} ${new URL(url).pathname}`);
+      if (url.endsWith('/v1/health')) {
+        return new Response(JSON.stringify({ status: 'degraded' }), {
+          status: 503,
+        });
+      }
+      if (url.endsWith('/v1/forecasts/status')) {
+        return new Response(
+          JSON.stringify({
+            endpoint: 'POST /v1/forecasts',
+            aiInterpretation: {
+              providerId: 'gemini',
+              configured: true,
+              status: 'ready',
+              model: DEFAULT_GEMINI_MODEL,
+            },
+            scientificPipeline: { version: FORECAST_PIPELINE_VERSION, available: true },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected call after failed health preflight: ${method} ${url}`);
+    };
+
+    const healthAbortReport = await verifyForecastProductionIntegration({
+      baseUrl: 'https://oracle.example.com',
+      expectedModel: DEFAULT_GEMINI_MODEL,
+      fetchImpl: healthFailFetch,
+    });
+    expect(healthAbortReport.passed).toBe(false);
+    expect(healthAbortReport.abortedAtPreflight).toBe(true);
+    expect(healthFailMethods).toEqual([
+      'GET /v1/health',
+      'GET /v1/forecasts/status',
+    ]);
+    expect(
+      healthAbortReport.checks.find((c) => c.id === 'preflight-health')?.status,
+    ).toBe('failed');
+    expect(
+      healthAbortReport.checks.find(
+        (c) => c.id === 'real-gemini-to-pipeline-quantitative',
+      )?.status,
+    ).toBe('skipped');
+    const healthAbortText = formatProductionVerificationReport(healthAbortReport);
+    expect(healthAbortText).toContain('Preflight gate:  ABORTED before POST calls');
+    expect(healthAbortText).toContain('Result:          FAILED');
+
+    // 3c. Preflight /v1/forecasts/status failure (e.g. unconfigured Gemini or wrong model) halts BEFORE any POST calls
+    const statusFailMethods: string[] = [];
+    const unconfiguredSrv = await startOracleServer({
+      databaseUrl: cluster.appConnectionString,
+      host: '127.0.0.1',
+      port: 0,
+      staticDir: null,
+      now: () => FIXED_NOW,
+    });
+    activeServers.push(unconfiguredSrv);
+
+    const statusAbortReport = await verifyForecastProductionIntegration({
+      baseUrl: `http://127.0.0.1:${unconfiguredSrv.port}`,
+      expectedModel: DEFAULT_GEMINI_MODEL,
+      fetchImpl: async (input, init) => {
+        const method = (init?.method ?? 'GET').toUpperCase();
+        statusFailMethods.push(`${method} ${new URL(String(input)).pathname}`);
+        return globalThis.fetch(input, init);
+      },
+    });
+    expect(statusAbortReport.passed).toBe(false);
+    expect(statusAbortReport.abortedAtPreflight).toBe(true);
+    expect(statusFailMethods).toEqual([
+      'GET /v1/health',
+      'GET /v1/forecasts/status',
+    ]);
+    expect(
+      statusAbortReport.checks.find((c) => c.id === 'preflight-health')?.status,
+    ).toBe('passed');
+    expect(
+      statusAbortReport.checks.find((c) => c.id === 'preflight-forecasts-status')
+        ?.status,
+    ).toBe('failed');
+    expect(
+      statusAbortReport.checks.find(
+        (c) => c.id === 'http-input-validation-contract',
+      )?.status,
+    ).toBe('skipped');
+
+    // 3d. Passing preflight + POST 502 provider error + leaked API key detection & redaction
+    const badPostFetch: typeof globalThis.fetch = async (input, init) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
       if (url.endsWith('/v1/health')) {
@@ -647,9 +743,9 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
               providerId: 'gemini',
               configured: true,
               status: 'ready',
-              model: 'gemini-1.5-flash', // mismatch!
+              model: DEFAULT_GEMINI_MODEL,
             },
-            scientificPipeline: { version: '1.0.0', available: false },
+            scientificPipeline: { version: FORECAST_PIPELINE_VERSION, available: true },
           }),
           { status: 200 },
         );
@@ -700,7 +796,7 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
                   aiInterpretation: {
                     invoked: true,
                     providerId: 'gemini',
-                    model: 'gemini-3.8-flash',
+                    model: DEFAULT_GEMINI_MODEL,
                     latencyMs: 5,
                     isForecastableProposition: false,
                     components: {
@@ -726,13 +822,14 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
       baseUrl: 'https://oracle.example.com',
       expectedModel: DEFAULT_GEMINI_MODEL,
       includeSecondaryProbe: false,
-      fetchImpl: badFetch,
+      fetchImpl: badPostFetch,
     });
+    expect(failReport.abortedAtPreflight).toBe(false);
     expect(failReport.passed).toBe(false);
     expect(failReport.secretLeaksDetected).toBeGreaterThan(0);
     expect(
       failReport.checks.find((c) => c.id === 'preflight-forecasts-status')?.status,
-    ).toBe('failed');
+    ).toBe('passed');
     expect(
       failReport.checks.find((c) => c.id === 'real-gemini-to-pipeline-quantitative')
         ?.status,

@@ -252,8 +252,38 @@ npm run verify:forecast:prod -- --url "https://<your-render-service>.onrender.co
 Pass `--json` for machine-readable output or set `ORACLE_BASE_URL` in the
 environment instead of `--url`.
 
+#### Running From GitHub Actions in Your Browser (No Local Terminal or GitHub Secrets Needed)
+
+The repository includes a **manual-only** GitHub Actions workflow
+(`.github/workflows/verify-forecast-production.yml` — **"Verify Production
+Forecast Flow (Manual)"**) wired to the fixed production backend URL
+`https://the-oracle-wiq1.onrender.com`. It never runs automatically on pushes,
+pull requests, or deployments, accepts no custom target URL input, and requires
+**zero GitHub secrets** (`GEMINI_API_KEY` and `DATABASE_URL` stay exclusively on
+Render).
+
+To run it from the GitHub web UI:
+
+1. Open the repository on GitHub.
+2. Go to the **Actions** tab.
+3. Select the production verification workflow: **Verify Production Forecast Flow (Manual)**.
+4. Click **Run workflow** (choose the target branch and confirm **Run workflow**).
+5. Inspect the workflow run logs and the job Summary (`PASSED` or `FAILED` plus the full verification report).
+
+> **Manual API Usage Notice:** Running this workflow is strictly manual and
+> executes multiple **real `POST /v1/forecasts` calls** against the deployed
+> Render backend, consuming real **Gemini (`gemini-3.8-flash`)** requests and
+> real **evidence-provider (`EvidenceHarvester`)** lookups. Wait for preflight
+> checks (`GET /v1/health` and `GET /v1/forecasts/status`) to verify readiness;
+> if either preflight check fails, the verifier records the failure and halts
+> immediately before issuing any `POST` requests so no Gemini calls are wasted.
+
 #### Safety & Verification Guarantees
 
+- **Preflight readiness gate before POST calls**: always checks both
+  `GET /v1/health` and `GET /v1/forecasts/status` first. If either fails or
+  reports Gemini/pipeline unready, the failure is recorded and execution stops
+  before sending any `POST /v1/forecasts` requests.
 - **Zero mocks & zero fabricated evidence**: executes real HTTPS requests
   against `/v1/health`, `/v1/forecasts/status`, `/v1/predictions?includeDemo=false`,
   and `POST /v1/forecasts`. Never injects `submittedEvidence`, fake
