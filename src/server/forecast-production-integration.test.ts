@@ -36,9 +36,11 @@ import type { EvidenceProviderAdapter } from './evidence-harvester.ts';
 import { startEmbeddedPostgres16, type EmbeddedPostgresCluster } from './embedded-pg.ts';
 import type { OutcomeSpaceDescriptor } from './forecast-types.ts';
 import {
+  DEFAULT_FORECAST_TIMEOUT_MS,
   DEFAULT_GEMINI_MODEL,
   FORECAST_PIPELINE_VERSION,
   GeminiQuestionInterpreter,
+  MAX_GEMINI_TIMEOUT_MS,
   PostgresPublicationRegistry,
   createTrustedEvidenceVerifier,
   createTrustedStructuralSymmetryVerifier,
@@ -454,7 +456,10 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
     };
   }
 
-  it('1. validates target URLs, secret leak patterns, and production CLI arguments strictly', async () => {
+  it('1. validates target URLs, secret leak patterns, timeout headroom, and production CLI arguments strictly', async () => {
+    expect(DEFAULT_FORECAST_TIMEOUT_MS).toBe(45_000);
+    expect(DEFAULT_FORECAST_TIMEOUT_MS).toBeGreaterThan(MAX_GEMINI_TIMEOUT_MS);
+
     expect(validateVerificationTargetUrl('https://the-oracle.onrender.com/')).toBe(
       'https://the-oracle.onrender.com',
     );
@@ -1100,6 +1105,13 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
     expect(failReport.ledgerBaseline.mutated).toBeNull();
     expect(failReport.passed).toBe(false);
     expect(failReport.secretLeaksDetected).toBeGreaterThan(0);
+    expect(failReport.failureBreakdown).toEqual({
+      transientProviderFailures: 0,
+      permanentProviderFailures: 1,
+      pipelineFailures: 0,
+      clientNetworkOrTimeouts: 0,
+      otherFailures: 3,
+    });
     expect(
       failReport.checks.find((c) => c.id === 'preflight-forecasts-status')?.status,
     ).toBe('passed');
@@ -1111,6 +1123,10 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
         ?.status,
     ).toBe('failed');
     expect(
+      failReport.checks.find((c) => c.id === 'real-gemini-to-pipeline-quantitative')
+        ?.details.failureCategory,
+    ).toBe('permanent-provider-failure');
+    expect(
       failReport.checks.find((c) => c.id === 'ledger-immutability-post-run')
         ?.status,
     ).toBe('failed');
@@ -1118,6 +1134,155 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
     const reportText = formatProductionVerificationReport(failReport);
     expect(reportText).not.toContain('AIzaSyDoNotEchoThisSecret123456789');
     expect(reportText).toContain('NOT VERIFIED');
+    expect(reportText).toContain('Failures:         transientProvider=0, permanentProvider=1');
+
+    // 3g. Real startOracleServer + real PostgreSQL 16 distinguishing transient (503/504/429) vs permanent (502 model_unavailable) failures clearly
+    const mixedCountsBefore = await readLedgerRowCounts();
+    const mixedFailureInterp = new GeminiQuestionInterpreter({
+      apiKey: 'AIzaSyFakeMixedFailuresTestKey12345678',
+      model: DEFAULT_GEMINI_MODEL,
+      maxAttempts: 1,
+      now: () => FIXED_NOW,
+      client: {
+        models: {
+          generateContent: async (params) => {
+            const promptText = String(params.contents ?? '');
+            if (promptText.includes('5,000 GW')) {
+              throw new ApiError({
+                status: 503,
+                message: 'Upstream Gemini 503 Service Unavailable',
+              });
+            }
+            if (promptText.includes('aviation carbon pricing')) {
+              throw new ApiError({
+                status: 504,
+                message: 'Upstream Gemini 504 Gateway Timeout',
+              });
+            }
+            if (promptText.includes('transform productivity')) {
+              throw new ApiError({
+                status: 429,
+                message: 'Upstream Gemini 429 RESOURCE_EXHAUSTED',
+              });
+            }
+            throw new ApiError({
+              status: 404,
+              message: 'models/gemini-3.8-flash is not found',
+            });
+          },
+        },
+      },
+    });
+    const mixedSrv = await startOracleServer({
+      databaseUrl: cluster.appConnectionString,
+      host: '127.0.0.1',
+      port: 0,
+      staticDir: null,
+      now: () => FIXED_NOW,
+      questionInterpreter: mixedFailureInterp,
+      forecastHarvestDefaults: { skipRemoteHarvest: true },
+    });
+    activeServers.push(mixedSrv);
+
+    const mixedReport = await verifyForecastProductionIntegration({
+      baseUrl: `http://127.0.0.1:${mixedSrv.port}`,
+      expectedModel: DEFAULT_GEMINI_MODEL,
+      allowInsecureHttp: true,
+    });
+    expect(mixedReport.passed).toBe(false);
+    expect(mixedReport.ledgerVerified).toBe(true);
+    expect(mixedReport.ledgerBaseline.mutated).toBe(false);
+    expect(mixedReport.failureBreakdown).toEqual({
+      transientProviderFailures: 3,
+      permanentProviderFailures: 1,
+      pipelineFailures: 0,
+      clientNetworkOrTimeouts: 0,
+      otherFailures: 0,
+    });
+    expect(
+      mixedReport.checks.find((c) => c.id === 'real-gemini-to-pipeline-quantitative'),
+    ).toMatchObject({
+      status: 'failed',
+      httpStatus: 503,
+      outcomeKind: 'provider-failure',
+      details: {
+        failureCategory: 'transient-provider-failure',
+        retryable: true,
+        error: 'provider_upstream_error',
+      },
+    });
+    expect(
+      mixedReport.checks.find(
+        (c) => c.id === 'real-gemini-to-pipeline-non-quantitative',
+      ),
+    ).toMatchObject({
+      status: 'failed',
+      httpStatus: 504,
+      outcomeKind: 'provider-failure',
+      details: {
+        failureCategory: 'transient-provider-failure',
+        retryable: true,
+        error: 'provider_timeout',
+      },
+    });
+    const mixedAmbig = mixedReport.checks.find(
+      (c) => c.id === 'real-gemini-incomplete-abstention',
+    );
+    expect(mixedAmbig).toMatchObject({
+      status: 'failed',
+      httpStatus: 429,
+      outcomeKind: 'provider-failure',
+      details: {
+        failureCategory: 'transient-provider-failure',
+        retryable: true,
+        error: 'provider_rate_limited',
+      },
+    });
+    expect(mixedAmbig?.summary).not.toContain('aiInterpretation must be an object');
+    const mixedNonForecast = mixedReport.checks.find(
+      (c) => c.id === 'real-gemini-non-forecastable-rejection',
+    );
+    expect(mixedNonForecast).toMatchObject({
+      status: 'failed',
+      httpStatus: 502,
+      outcomeKind: 'provider-failure',
+      details: {
+        failureCategory: 'permanent-provider-failure',
+        retryable: false,
+        error: 'provider_model_unavailable',
+      },
+    });
+    expect(mixedNonForecast?.summary).not.toContain('aiInterpretation must be an object');
+
+    const mixedText = formatProductionVerificationReport(mixedReport);
+    expect(mixedText).toContain(
+      'Failures:         transientProvider=3, permanentProvider=1, pipeline=0, clientTimeoutOrNetwork=0, other=0',
+    );
+    expect(mixedText).toContain('[TRANSIENT PROVIDER FAILURE]');
+    expect(mixedText).toContain('[PERMANENT PROVIDER FAILURE]');
+    expect(await readLedgerRowCounts()).toEqual(mixedCountsBefore);
+
+    // 3h. Client timeout / network abort classification in verifier
+    const netAbortReport = await verifyForecastProductionIntegration({
+      baseUrl: `http://127.0.0.1:${mixedSrv.port}`,
+      expectedModel: DEFAULT_GEMINI_MODEL,
+      includeSecondaryProbe: false,
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        const bodyStr = typeof init?.body === 'string' ? init.body : '';
+        if (url.endsWith('/v1/forecasts') && bodyStr.includes('5,000 GW')) {
+          throw Object.assign(new Error('The operation was aborted due to timeout'), {
+            name: 'TimeoutError',
+          });
+        }
+        return globalThis.fetch(input, init);
+      },
+    });
+    expect(netAbortReport.failureBreakdown.clientNetworkOrTimeouts).toBe(1);
+    expect(
+      netAbortReport.checks.find((c) => c.id === 'real-gemini-to-pipeline-quantitative')
+        ?.details.failureCategory,
+    ).toBe('client-timeout-or-network');
   });
 
   it('4. deduplicates against real PostgreSQL 16 official records, enforces zero ledger writes, and exercises empirical/baseline/partial/error outcomes via startOracleServer', async () => {
@@ -1521,7 +1686,7 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
     expect(partialBody.outcomeKind).toBe('partial-execution');
     expect(partialBody.partialExecution).toBe(true);
 
-    // Provider error handling (429 rate-limit, 502 model-unavailable, 504 timeout + secret scrubbing)
+    // Provider error handling (429 rate-limit, 503 upstream unavailable, 502 model-unavailable, 504 timeout + secret scrubbing)
     const secretKey = 'AIzaSyPgTestSecretKeyMustBeScrubbed999';
     const providerFailInterp = new GeminiQuestionInterpreter({
       apiKey: secretKey,
@@ -1535,6 +1700,12 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
               throw new ApiError({
                 status: 429,
                 message: `429 quota exceeded for key=${secretKey}`,
+              });
+            }
+            if (promptText.includes('upstream 503 probe')) {
+              throw new ApiError({
+                status: 503,
+                message: `503 service unavailable for key=${secretKey}`,
               });
             }
             if (promptText.includes('timeout probe')) {
@@ -1617,6 +1788,26 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
     expect(provTimeoutBody.outcomeKind).toBe('provider-failure');
     expect(provTimeoutBody.error).toBe('provider_timeout');
     expect(provTimeoutBody.retryable).toBe(true);
+
+    const prov503Res = await fetch(
+      `http://127.0.0.1:${provFailSrv.port}/v1/forecasts`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: 'Will battery storage hit 5000 GW in 2030 upstream 503 probe?',
+        }),
+      },
+    );
+    expect(prov503Res.status).toBe(503);
+    const prov503Text = await prov503Res.text();
+    expect(prov503Text).not.toContain(secretKey);
+    const prov503Body = JSON.parse(prov503Text) as Record<string, unknown>;
+    expect(prov503Body.outcomeKind).toBe('provider-failure');
+    expect(prov503Body.error).toBe('provider_upstream_error');
+    expect(prov503Body.retryable).toBe(true);
+    expect(prov503Body.pipelineInvoked).toBe(false);
+    expect(prov503Body.probabilityDistribution).toBeUndefined();
 
     // Pipeline error handling (422 request rejected & 500 execution failed)
     const pipeRejectSrv = await startOracleServer({

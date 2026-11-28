@@ -11,10 +11,12 @@
  *   2. Safe startup without API key: when `GEMINI_API_KEY` is unset/empty,
  *      the provider initializes cleanly in `status: 'unconfigured'`, reports
  *      AI-assisted question interpretation unavailable, and fails closed on calls.
- *   3. Strictly bounded execution: enforces per-request `timeoutMs` via both
- *      SDK `httpOptions.timeout` and `AbortSignal.timeout`, bounded SDK retries
- *      (`maxAttempts <= 3`), bounded `maxOutputTokens`, `temperature: 0`, and
- *      bounded response payload size.
+ *   3. Strictly bounded single-layer resilience: enforces both a global
+ *      call budget (`timeoutMs <= 30_000`) and a per-attempt deadline
+ *      (`attemptTimeoutMs <= timeoutMs`) via per-attempt `AbortSignal.timeout`
+ *      + SDK `httpOptions.timeout`, plus bounded single-layer exponential
+ *      backoff with jitter (`maxAttempts <= 3`, SDK internal retries explicitly
+ *      set to `attempts: 1` so retries never multiply across layers).
  *   4. No autonomous tools / URL fetching / evidence fabrication: calls Gemini
  *      with NO tools (`googleSearch`, `urlContext`, `codeExecution` omitted) and
  *      structured JSON Schema (`QUESTION_INTERPRETATION_JSON_SCHEMA`) validated
@@ -28,6 +30,7 @@ import {
   QuestionInterpretationError,
   buildQuestionInterpretationUserPrompt,
   validateQuestionInterpretationPayload,
+  type QuestionInterpretationErrorCode,
   type QuestionInterpretationProviderMetadata,
   type QuestionInterpretationRequest,
   type QuestionInterpretationResult,
@@ -35,15 +38,47 @@ import {
 } from './question-interpreter.ts';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash' as const;
-export const DEFAULT_GEMINI_TIMEOUT_MS = 12_000 as const;
+export const DEFAULT_GEMINI_TIMEOUT_MS = 25_000 as const;
+export const DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS = 15_000 as const;
 export const MIN_GEMINI_TIMEOUT_MS = 1_000 as const;
 export const MAX_GEMINI_TIMEOUT_MS = 30_000 as const;
-export const DEFAULT_GEMINI_MAX_ATTEMPTS = 2 as const;
+export const DEFAULT_GEMINI_MAX_ATTEMPTS = 3 as const;
 export const MAX_GEMINI_MAX_ATTEMPTS = 3 as const;
+export const DEFAULT_GEMINI_RETRY_INITIAL_DELAY_MS = 600 as const;
+export const DEFAULT_GEMINI_RETRY_MAX_DELAY_MS = 3_000 as const;
+export const DEFAULT_GEMINI_RETRY_EXP_BASE = 2 as const;
 export const DEFAULT_GEMINI_MAX_OUTPUT_TOKENS = 1_024 as const;
 export const MAX_GEMINI_RESPONSE_CHARS = 65_536 as const;
 
 const VALID_MODEL_PATTERN = /^[a-zA-Z0-9._:/-]{3,128}$/;
+
+const TRANSIENT_NETWORK_ERROR_CODES: ReadonlySet<string> = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ECONNABORTED',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CLOSED',
+]);
+
+const TIMEOUT_ERROR_CODES: ReadonlySet<string> = new Set([
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+]);
+
+const RETRYABLE_PROVIDER_ERROR_CODES: ReadonlySet<QuestionInterpretationErrorCode> =
+  new Set([
+    'provider_timeout',
+    'provider_rate_limited',
+    'provider_network_error',
+    'provider_upstream_error',
+  ]);
 
 export interface GeminiGenerateContentResultLike {
   readonly text?: string;
@@ -75,6 +110,7 @@ export interface GeminiProviderConfig {
   readonly apiKey: string;
   readonly model: string;
   readonly timeoutMs: number;
+  readonly attemptTimeoutMs: number;
   readonly maxAttempts: number;
   readonly maxOutputTokens: number;
 }
@@ -83,11 +119,16 @@ export interface GeminiQuestionInterpreterOptions {
   readonly apiKey?: string;
   readonly model?: string;
   readonly timeoutMs?: number;
+  readonly attemptTimeoutMs?: number;
   readonly maxAttempts?: number;
   readonly maxOutputTokens?: number;
+  readonly retryInitialDelayMs?: number;
+  readonly retryMaxDelayMs?: number;
   readonly client?: GeminiClientLike;
   readonly createClient?: (config: GeminiProviderConfig) => GeminiClientLike;
   readonly now?: () => string;
+  readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  readonly random?: () => number;
 }
 
 function clampInt(
@@ -105,6 +146,26 @@ function clampInt(
   }
   const intVal = Math.trunc(num);
   return Math.max(min, Math.min(max, intVal));
+}
+
+function resolveAttemptTimeoutMs(
+  timeoutMs: number,
+  maxAttempts: number,
+  rawAttemptTimeout: unknown,
+): number {
+  const defaultPerAttempt =
+    maxAttempts <= 1
+      ? timeoutMs
+      : Math.max(
+          MIN_GEMINI_TIMEOUT_MS,
+          Math.min(timeoutMs, Math.round(timeoutMs * 0.6)),
+        );
+  return clampInt(
+    rawAttemptTimeout,
+    defaultPerAttempt,
+    MIN_GEMINI_TIMEOUT_MS,
+    timeoutMs,
+  );
 }
 
 export function normalizeGeminiModelName(
@@ -160,10 +221,16 @@ export function readGeminiConfigFromEnv(
     1,
     MAX_GEMINI_MAX_ATTEMPTS,
   );
+  const attemptTimeoutMs = resolveAttemptTimeoutMs(
+    timeoutMs,
+    maxAttempts,
+    env.GEMINI_ATTEMPT_TIMEOUT_MS,
+  );
   return Object.freeze({
     apiKey,
     model,
     timeoutMs,
+    attemptTimeoutMs,
     maxAttempts,
     maxOutputTokens: DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
   });
@@ -173,24 +240,230 @@ function defaultCreateGeminiClient(config: GeminiProviderConfig): GeminiClientLi
   return new GoogleGenAI({
     apiKey: config.apiKey,
     httpOptions: {
-      timeout: config.timeoutMs,
+      timeout: config.attemptTimeoutMs,
+      // Single-layer retry ownership lives strictly in GeminiQuestionInterpreter
+      // so SDK retries and application retries can never multiply across layers.
       retryOptions: {
-        attempts: config.maxAttempts,
-        initialDelay: 0.25,
-        maxDelay: 1.5,
-        expBase: 2.0,
-        jitter: 0.25,
+        attempts: 1,
       },
     },
   });
 }
 
+function createSignalAbortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  const err = new Error(
+    typeof reason === 'string' && reason.length > 0
+      ? reason
+      : 'The operation was aborted due to timeout',
+  );
+  err.name = 'AbortError';
+  return err;
+}
+
+async function raceWithAbortSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    // Always observe rejections from the underlying call so an already-rejected
+    // or synchronously-aborted promise never triggers unhandledRejection.
+    void promise.catch(() => {});
+    throw createSignalAbortError(signal);
+  }
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      void promise.catch(() => {});
+      rejectPromise(createSignalAbortError(signal));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        if (settled) return;
+        settled = true;
+        resolvePromise(value);
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        if (settled) return;
+        settled = true;
+        rejectPromise(err);
+      },
+    );
+  });
+}
+
+function defaultAbortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createSignalAbortError(signal));
+  }
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolvePromise, rejectPromise) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      signal?.removeEventListener('abort', onAbort);
+      rejectPromise(createSignalAbortError(signal!));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolvePromise();
+    }, ms);
+    if (typeof timer === 'object' && typeof timer.unref === 'function') {
+      timer.unref();
+    }
+  });
+}
+
 function isModelUnavailableMessage(message: string): boolean {
   return (
-    /model[^\n]*(?:not\s+found|unavailable|deprecated|does\s+not\s+exist|not\s+supported|unsupported)|(?:unsupported|unknown)\s+model|response_?(?:json_?)?schema[^\n]*(?:not\s+supported|unsupported)|structured\s+output[^\n]*(?:not\s+supported|unsupported)/i.test(
+    /model[^\n]*(?:not\s+found|deprecated|does\s+not\s+exist|not\s+supported|unsupported|permanently\s+unavailable)|(?:unsupported|unknown)\s+model|response_?(?:json_?)?schema[^\n]*(?:not\s+supported|unsupported)|structured\s+output[^\n]*(?:not\s+supported|unsupported)/i.test(
       message,
     )
   );
+}
+
+interface CollectedErrorDiagnostics {
+  readonly names: ReadonlySet<string>;
+  readonly codes: ReadonlySet<string>;
+  readonly combinedSafeMessage: string;
+}
+
+function collectErrorDiagnostics(
+  err: unknown,
+  secretKey: string,
+): CollectedErrorDiagnostics {
+  const names = new Set<string>();
+  const codes = new Set<string>();
+  const fragments: string[] = [];
+  const visited = new Set<unknown>();
+
+  const visit = (node: unknown, depth: number): void => {
+    if (node === null || node === undefined || depth > 5 || visited.has(node)) {
+      return;
+    }
+    visited.add(node);
+
+    if (typeof node === 'object') {
+      const obj = node as {
+        name?: unknown;
+        code?: unknown;
+        message?: unknown;
+        cause?: unknown;
+        errors?: unknown;
+      };
+      if (typeof obj.name === 'string' && obj.name.trim()) {
+        names.add(obj.name.trim());
+      }
+      if (typeof obj.code === 'string' && obj.code.trim()) {
+        const codeUpper = obj.code.trim().toUpperCase();
+        codes.add(codeUpper);
+      }
+      if (typeof obj.message === 'string' && obj.message.trim()) {
+        const safePart = redactProviderSecrets(obj.message.trim(), secretKey);
+        if (!fragments.includes(safePart)) {
+          fragments.push(safePart);
+        }
+      }
+      if (obj.cause !== undefined) {
+        visit(obj.cause, depth + 1);
+      }
+      if (Array.isArray(obj.errors)) {
+        for (const inner of obj.errors.slice(0, 4)) {
+          visit(inner, depth + 1);
+        }
+      }
+      return;
+    }
+
+    const strVal = redactProviderSecrets(String(node), secretKey).trim();
+    if (strVal && !fragments.includes(strVal)) {
+      fragments.push(strVal);
+    }
+  };
+
+  visit(err, 0);
+  const codePrefix = codes.size > 0 ? `[${[...codes].join(', ')}] ` : '';
+  return {
+    names,
+    codes,
+    combinedSafeMessage: `${codePrefix}${fragments.join(' <- ')}`.trim(),
+  };
+}
+
+function extractRetryAfterMs(err: unknown): number | null {
+  if (!err || typeof err !== 'object') {
+    return null;
+  }
+  const maybeHeaders = (err as { headers?: unknown; response?: { headers?: unknown } })
+    .headers ?? (err as { response?: { headers?: unknown } }).response?.headers;
+  let rawRetryAfter: string | null = null;
+  if (maybeHeaders && typeof (maybeHeaders as { get?: unknown }).get === 'function') {
+    rawRetryAfter = (maybeHeaders as { get: (name: string) => string | null }).get(
+      'retry-after',
+    );
+  } else if (maybeHeaders && typeof maybeHeaders === 'object') {
+    for (const [k, v] of Object.entries(maybeHeaders as Record<string, unknown>)) {
+      if (k.toLowerCase() === 'retry-after' && typeof v === 'string') {
+        rawRetryAfter = v;
+        break;
+      }
+    }
+  }
+  if (rawRetryAfter) {
+    const numericSec = Number(rawRetryAfter.trim());
+    if (Number.isFinite(numericSec) && numericSec > 0) {
+      return Math.round(numericSec * 1_000);
+    }
+    const targetMs = Date.parse(rawRetryAfter);
+    if (Number.isFinite(targetMs)) {
+      const delta = targetMs - Date.now();
+      return delta > 0 ? delta : null;
+    }
+  }
+  const msg = err instanceof Error ? err.message : '';
+  const match = /\\?"retryDelay\\?"\s*:\s*\\?"(\d+(?:\.\d+)?)s\\?"/i.exec(msg);
+  if (match) {
+    const sec = Number(match[1]);
+    if (Number.isFinite(sec) && sec > 0) {
+      return Math.round(sec * 1_000);
+    }
+  }
+  return null;
+}
+
+function extractApiHttpStatus(err: unknown): number | null {
+  if (err instanceof ApiError && Number.isInteger(err.status)) {
+    return err.status;
+  }
+  if (err && typeof err === 'object') {
+    const status = (err as { status?: unknown }).status;
+    if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599) {
+      return status;
+    }
+    const statusCode = (err as { statusCode?: unknown }).statusCode;
+    if (
+      typeof statusCode === 'number' &&
+      Number.isInteger(statusCode) &&
+      statusCode >= 100 &&
+      statusCode <= 599
+    ) {
+      return statusCode;
+    }
+  }
+  return null;
 }
 
 function mapProviderFailure(
@@ -198,31 +471,55 @@ function mapProviderFailure(
   providerId: string,
   secretKey: string,
   configuredModel: string,
+  meta?: {
+    readonly attempt?: number;
+    readonly maxAttempts?: number;
+    readonly callerAborted?: boolean;
+  },
 ): QuestionInterpretationError {
   if (err instanceof QuestionInterpretationError) {
     return err;
   }
 
-  const rawMsg = err instanceof Error ? err.message : String(err);
-  const safeMsg = redactProviderSecrets(rawMsg, secretKey);
+  const diag = collectErrorDiagnostics(err, secretKey);
+  const safeMsg = diag.combinedSafeMessage || redactProviderSecrets(String(err), secretKey);
+  const attemptNote =
+    meta?.attempt !== undefined && meta?.maxAttempts !== undefined
+      ? `attempts=${meta.attempt}/${meta.maxAttempts}`
+      : null;
+  const withAttempt = (details: string[]): string[] =>
+    attemptNote ? [...details, attemptNote] : details;
 
-  if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+  if (meta?.callerAborted) {
+    return new QuestionInterpretationError({
+      code: 'provider_timeout',
+      providerId,
+      message: 'Gemini question interpretation request was aborted by caller.',
+      retryable: false,
+      httpStatus: 504,
+      details: withAttempt([safeMsg || 'caller_aborted']),
+    });
+  }
+
+  const hasTimeoutCode = [...diag.codes].some((c) => TIMEOUT_ERROR_CODES.has(c));
+  const hasNetworkCode = [...diag.codes].some((c) =>
+    TRANSIENT_NETWORK_ERROR_CODES.has(c),
+  );
+  const apiStatus = extractApiHttpStatus(err);
+
+  if (
+    apiStatus === null &&
+    (diag.names.has('AbortError') || diag.names.has('TimeoutError') || hasTimeoutCode)
+  ) {
     return new QuestionInterpretationError({
       code: 'provider_timeout',
       providerId,
       message: 'Gemini question interpretation request timed out.',
       retryable: true,
       httpStatus: 504,
-      details: [safeMsg],
+      details: withAttempt([safeMsg || 'Request timed out']),
     });
   }
-
-  const apiStatus =
-    err instanceof ApiError
-      ? err.status
-      : typeof (err as { status?: unknown })?.status === 'number'
-        ? ((err as { status: number }).status)
-        : null;
 
   if (apiStatus !== null) {
     if (apiStatus === 408 || apiStatus === 504) {
@@ -232,7 +529,7 @@ function mapProviderFailure(
         message: 'Gemini upstream request timed out.',
         retryable: true,
         httpStatus: 504,
-        details: [`HTTP ${apiStatus}: ${safeMsg}`],
+        details: withAttempt([`HTTP ${apiStatus}: ${safeMsg}`]),
       });
     }
     if (apiStatus === 429) {
@@ -242,7 +539,7 @@ function mapProviderFailure(
         message: 'Gemini rate limit or quota exceeded.',
         retryable: true,
         httpStatus: 429,
-        details: [`HTTP 429: ${safeMsg}`],
+        details: withAttempt([`HTTP 429: ${safeMsg}`]),
       });
     }
     if (apiStatus === 401 || apiStatus === 403) {
@@ -253,7 +550,7 @@ function mapProviderFailure(
           'Upstream Gemini provider rejected server credentials or permissions.',
         retryable: false,
         httpStatus: 502,
-        details: [`HTTP ${apiStatus}`],
+        details: withAttempt([`HTTP ${apiStatus}`]),
       });
     }
     if (
@@ -267,7 +564,17 @@ function mapProviderFailure(
         message: `Configured Gemini model '${configuredModel}' is unavailable or does not support generateContent structured JSON schema output (HTTP ${apiStatus}); no fallback model was used.`,
         retryable: false,
         httpStatus: 502,
-        details: [`model=${configuredModel}`, `HTTP ${apiStatus}: ${safeMsg}`],
+        details: withAttempt([`model=${configuredModel}`, `HTTP ${apiStatus}: ${safeMsg}`]),
+      });
+    }
+    if (apiStatus === 503) {
+      return new QuestionInterpretationError({
+        code: 'provider_upstream_error',
+        providerId,
+        message: 'Gemini upstream service temporarily unavailable (HTTP 503).',
+        retryable: true,
+        httpStatus: 503,
+        details: withAttempt([`HTTP 503: ${safeMsg}`]),
       });
     }
     return new QuestionInterpretationError({
@@ -276,7 +583,7 @@ function mapProviderFailure(
       message: `Gemini upstream error (HTTP ${apiStatus}).`,
       retryable: apiStatus >= 500,
       httpStatus: 502,
-      details: [`HTTP ${apiStatus}: ${safeMsg}`],
+      details: withAttempt([`HTTP ${apiStatus}: ${safeMsg}`]),
     });
   }
 
@@ -287,33 +594,45 @@ function mapProviderFailure(
       message: `Configured Gemini model '${configuredModel}' is unavailable or unsupported; no fallback model was used.`,
       retryable: false,
       httpStatus: 502,
-      details: [`model=${configuredModel}`, safeMsg],
+      details: withAttempt([`model=${configuredModel}`, safeMsg]),
     });
   }
 
-  if (
-    /resource_exhausted|quota|rate limit/i.test(safeMsg)
-  ) {
+  if (/resource_exhausted|quota|rate limit/i.test(safeMsg)) {
     return new QuestionInterpretationError({
       code: 'provider_rate_limited',
       providerId,
       message: 'Gemini rate limit or quota exceeded.',
       retryable: true,
       httpStatus: 429,
-      details: [safeMsg],
+      details: withAttempt([safeMsg]),
     });
   }
 
-  if (
-    /api[ _-]?key|unauthenticated|permission[ _-]?denied/i.test(safeMsg)
-  ) {
+  if (/api[ _-]?key|unauthenticated|permission[ _-]?denied/i.test(safeMsg)) {
     return new QuestionInterpretationError({
       code: 'provider_auth_error',
       providerId,
       message: 'Upstream Gemini authentication failed.',
       retryable: false,
       httpStatus: 502,
-      details: ['Upstream authentication/permission rejection.'],
+      details: withAttempt(['Upstream authentication/permission rejection.']),
+    });
+  }
+
+  if (
+    hasNetworkCode ||
+    /econnreset|econnrefused|enotfound|etimedout|eai_again|epipe|ehostunreach|enetunreach|network|fetch failed|socket/i.test(
+      safeMsg,
+    )
+  ) {
+    return new QuestionInterpretationError({
+      code: 'provider_network_error',
+      providerId,
+      message: 'Network error while communicating with Gemini API.',
+      retryable: true,
+      httpStatus: 502,
+      details: withAttempt([safeMsg]),
     });
   }
 
@@ -324,18 +643,7 @@ function mapProviderFailure(
       message: 'Gemini question interpretation request timed out.',
       retryable: true,
       httpStatus: 504,
-      details: [safeMsg],
-    });
-  }
-
-  if (/econnreset|econnrefused|enotfound|etimedout|network|fetch failed|socket/i.test(safeMsg)) {
-    return new QuestionInterpretationError({
-      code: 'provider_network_error',
-      providerId,
-      message: 'Network error while communicating with Gemini API.',
-      retryable: true,
-      httpStatus: 502,
-      details: [safeMsg],
+      details: withAttempt([safeMsg]),
     });
   }
 
@@ -345,16 +653,30 @@ function mapProviderFailure(
     message: `Gemini request failed: ${safeMsg}`,
     retryable: false,
     httpStatus: 502,
-    details: [safeMsg],
+    details: withAttempt([safeMsg]),
   });
+}
+
+function isTransientRetryableFailure(
+  mapped: QuestionInterpretationError,
+  callerAborted: boolean,
+): boolean {
+  if (callerAborted || !mapped.retryable) {
+    return false;
+  }
+  return RETRYABLE_PROVIDER_ERROR_CODES.has(mapped.code);
 }
 
 export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
   readonly providerId = 'gemini' as const;
   private readonly config: GeminiProviderConfig;
+  private readonly retryInitialDelayMs: number;
+  private readonly retryMaxDelayMs: number;
   private readonly injectedClient: GeminiClientLike | undefined;
   private readonly createClientFn: (config: GeminiProviderConfig) => GeminiClientLike;
   private readonly nowFn: () => string;
+  private readonly sleepFn: (ms: number, signal?: AbortSignal) => Promise<void>;
+  private readonly randomFn: () => number;
   private cachedClient: GeminiClientLike | null = null;
 
   constructor(options: GeminiQuestionInterpreterOptions = {}) {
@@ -372,24 +694,46 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
       1,
       MAX_GEMINI_MAX_ATTEMPTS,
     );
+    const attemptTimeoutMs = resolveAttemptTimeoutMs(
+      timeoutMs,
+      maxAttempts,
+      options.attemptTimeoutMs,
+    );
     const maxOutputTokens = clampInt(
       options.maxOutputTokens,
       DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
       256,
       2_048,
     );
+    const retryInitialDelayMs = clampInt(
+      options.retryInitialDelayMs,
+      DEFAULT_GEMINI_RETRY_INITIAL_DELAY_MS,
+      0,
+      10_000,
+    );
+    const retryMaxDelayMs = clampInt(
+      options.retryMaxDelayMs,
+      Math.max(retryInitialDelayMs, DEFAULT_GEMINI_RETRY_MAX_DELAY_MS),
+      retryInitialDelayMs,
+      15_000,
+    );
 
     this.config = Object.freeze({
       apiKey,
       model,
       timeoutMs,
+      attemptTimeoutMs,
       maxAttempts,
       maxOutputTokens,
     });
+    this.retryInitialDelayMs = retryInitialDelayMs;
+    this.retryMaxDelayMs = retryMaxDelayMs;
     this.injectedClient = options.client;
     this.createClientFn = options.createClient ?? defaultCreateGeminiClient;
     this.nowFn =
       options.now ?? (() => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'));
+    this.sleepFn = options.sleep ?? defaultAbortableSleep;
+    this.randomFn = options.random ?? Math.random;
   }
 
   get model(): string | null {
@@ -440,6 +784,24 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
     return this.cachedClient;
   }
 
+  private computeRetryDelayMs(attempt: number, err: unknown): number {
+    const expCap = Math.min(
+      this.retryMaxDelayMs,
+      Math.round(
+        this.retryInitialDelayMs *
+          Math.pow(DEFAULT_GEMINI_RETRY_EXP_BASE, Math.max(0, attempt - 1)),
+      ),
+    );
+    const rand = Math.max(0, Math.min(1, this.randomFn()));
+    const baseDelayMs =
+      expCap <= 0 ? 0 : Math.round(expCap * (0.5 + 0.5 * rand));
+    const retryAfterMs = extractRetryAfterMs(err);
+    if (retryAfterMs !== null) {
+      return Math.min(this.retryMaxDelayMs, Math.max(baseDelayMs, retryAfterMs));
+    }
+    return baseDelayMs;
+  }
+
   async interpretQuestion(
     request: QuestionInterpretationRequest,
   ): Promise<QuestionInterpretationResult> {
@@ -465,47 +827,160 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
       });
     }
 
-    const client = this.resolveClient();
-    const timeoutSignal = AbortSignal.timeout(this.config.timeoutMs);
-    const abortSignal = request.signal
-      ? AbortSignal.any([request.signal, timeoutSignal])
-      : timeoutSignal;
-
-    const startedMs = Date.now();
-    let rawResponse: GeminiGenerateContentResultLike;
-    try {
-      rawResponse = await client.models.generateContent({
-        model: this.config.model,
-        contents: buildQuestionInterpretationUserPrompt(
-          trimmedQuestion,
-          request.referenceTime,
-        ),
-        config: {
-          systemInstruction: QUESTION_INTERPRETATION_SYSTEM_INSTRUCTION,
-          temperature: 0,
-          maxOutputTokens: this.config.maxOutputTokens,
-          responseMimeType: 'application/json',
-          responseJsonSchema: QUESTION_INTERPRETATION_JSON_SCHEMA,
-          abortSignal,
-          httpOptions: {
-            timeout: this.config.timeoutMs,
-            retryOptions: {
-              attempts: this.config.maxAttempts,
-              initialDelay: 0.25,
-              maxDelay: 1.5,
-              expBase: 2.0,
-              jitter: 0.25,
-            },
-          },
-        },
-      });
-    } catch (err) {
+    if (request.signal?.aborted) {
       throw mapProviderFailure(
-        err,
+        createSignalAbortError(request.signal),
         this.providerId,
         this.config.apiKey,
         this.config.model,
+        { attempt: 0, maxAttempts: this.config.maxAttempts, callerAborted: true },
       );
+    }
+
+    const client = this.resolveClient();
+    const startedMs = Date.now();
+    const totalDeadlineMs = startedMs + this.config.timeoutMs;
+    const minAttemptWindowMs = Math.min(
+      250,
+      Math.max(1, Math.floor(this.config.timeoutMs * 0.1)),
+    );
+
+    let rawResponse: GeminiGenerateContentResultLike | undefined;
+
+    for (let attempt = 1; attempt <= this.config.maxAttempts; attempt++) {
+      const remainingBudgetMs = totalDeadlineMs - Date.now();
+      if (remainingBudgetMs <= 0) {
+        throw new QuestionInterpretationError({
+          code: 'provider_timeout',
+          providerId: this.providerId,
+          message: `Gemini question interpretation exceeded total timeout budget (${this.config.timeoutMs} ms).`,
+          retryable: true,
+          httpStatus: 504,
+          details: [
+            `timeoutMs=${this.config.timeoutMs}`,
+            `attempts=${attempt - 1}/${this.config.maxAttempts}`,
+          ],
+        });
+      }
+
+      const effectiveAttemptTimeoutMs = Math.max(
+        1,
+        Math.min(this.config.attemptTimeoutMs, remainingBudgetMs),
+      );
+      const attemptTimeoutSignal = AbortSignal.timeout(effectiveAttemptTimeoutMs);
+      const attemptSignal = request.signal
+        ? AbortSignal.any([request.signal, attemptTimeoutSignal])
+        : attemptTimeoutSignal;
+
+      try {
+        rawResponse = await raceWithAbortSignal(
+          client.models.generateContent({
+            model: this.config.model,
+            contents: buildQuestionInterpretationUserPrompt(
+              trimmedQuestion,
+              request.referenceTime,
+            ),
+            config: {
+              systemInstruction: QUESTION_INTERPRETATION_SYSTEM_INSTRUCTION,
+              temperature: 0,
+              maxOutputTokens: this.config.maxOutputTokens,
+              responseMimeType: 'application/json',
+              responseJsonSchema: QUESTION_INTERPRETATION_JSON_SCHEMA,
+              abortSignal: attemptSignal,
+              httpOptions: {
+                timeout: effectiveAttemptTimeoutMs,
+                retryOptions: {
+                  attempts: 1,
+                },
+              },
+            },
+          }),
+          attemptSignal,
+        );
+        break;
+      } catch (err) {
+        const callerAborted = Boolean(request.signal?.aborted);
+        const mapped = mapProviderFailure(
+          err,
+          this.providerId,
+          this.config.apiKey,
+          this.config.model,
+          {
+            attempt,
+            maxAttempts: this.config.maxAttempts,
+            callerAborted,
+          },
+        );
+
+        const canRetry =
+          attempt < this.config.maxAttempts &&
+          isTransientRetryableFailure(mapped, callerAborted);
+
+        if (!canRetry) {
+          throw mapped;
+        }
+
+        const delayMs = this.computeRetryDelayMs(attempt, err);
+        const remainingBeforeSleepMs = totalDeadlineMs - Date.now();
+        if (remainingBeforeSleepMs <= 0) {
+          if (mapped.code === 'provider_timeout') {
+            throw mapped;
+          }
+          throw new QuestionInterpretationError({
+            code: 'provider_timeout',
+            providerId: this.providerId,
+            message: `Gemini question interpretation exceeded total timeout budget (${this.config.timeoutMs} ms).`,
+            retryable: true,
+            httpStatus: 504,
+            details: [...mapped.details, `lastErrorCode=${mapped.code}`],
+          });
+        }
+
+        if (remainingBeforeSleepMs <= delayMs + minAttemptWindowMs) {
+          // Do not sleep past the configured total timeout budget; fail with the
+          // concrete upstream failure observed so far.
+          throw mapped;
+        }
+
+        try {
+          await this.sleepFn(delayMs, request.signal);
+        } catch (sleepErr) {
+          throw mapProviderFailure(
+            sleepErr,
+            this.providerId,
+            this.config.apiKey,
+            this.config.model,
+            {
+              attempt,
+              maxAttempts: this.config.maxAttempts,
+              callerAborted: Boolean(request.signal?.aborted),
+            },
+          );
+        }
+
+        if (totalDeadlineMs - Date.now() <= 0) {
+          throw mapped.code === 'provider_timeout'
+            ? mapped
+            : new QuestionInterpretationError({
+                code: 'provider_timeout',
+                providerId: this.providerId,
+                message: `Gemini question interpretation exceeded total timeout budget (${this.config.timeoutMs} ms).`,
+                retryable: true,
+                httpStatus: 504,
+                details: [...mapped.details, `lastErrorCode=${mapped.code}`],
+              });
+        }
+      }
+    }
+
+    if (!rawResponse) {
+      throw new QuestionInterpretationError({
+        code: 'provider_upstream_error',
+        providerId: this.providerId,
+        message: 'Gemini request did not produce a response.',
+        retryable: true,
+        httpStatus: 502,
+      });
     }
 
     const latencyMs = Math.max(0, Date.now() - startedMs);
@@ -613,16 +1088,33 @@ export function createGeminiQuestionInterpreterFromEnv(
   overrides: Partial<GeminiQuestionInterpreterOptions> = {},
 ): GeminiQuestionInterpreter {
   const envConfig = readGeminiConfigFromEnv(env);
+  const explicitAttemptOverride =
+    overrides.attemptTimeoutMs !== undefined
+      ? overrides.attemptTimeoutMs
+      : (env.GEMINI_ATTEMPT_TIMEOUT_MS ?? '').trim().length > 0
+        ? envConfig.attemptTimeoutMs
+        : undefined;
   return new GeminiQuestionInterpreter({
     apiKey: overrides.apiKey ?? envConfig.apiKey,
     model: overrides.model ?? envConfig.model,
     timeoutMs: overrides.timeoutMs ?? envConfig.timeoutMs,
     maxAttempts: overrides.maxAttempts ?? envConfig.maxAttempts,
     maxOutputTokens: overrides.maxOutputTokens ?? envConfig.maxOutputTokens,
+    ...(explicitAttemptOverride !== undefined
+      ? { attemptTimeoutMs: explicitAttemptOverride }
+      : {}),
+    ...(overrides.retryInitialDelayMs !== undefined
+      ? { retryInitialDelayMs: overrides.retryInitialDelayMs }
+      : {}),
+    ...(overrides.retryMaxDelayMs !== undefined
+      ? { retryMaxDelayMs: overrides.retryMaxDelayMs }
+      : {}),
     ...(overrides.client !== undefined ? { client: overrides.client } : {}),
     ...(overrides.createClient !== undefined
       ? { createClient: overrides.createClient }
       : {}),
     ...(overrides.now !== undefined ? { now: overrides.now } : {}),
+    ...(overrides.sleep !== undefined ? { sleep: overrides.sleep } : {}),
+    ...(overrides.random !== undefined ? { random: overrides.random } : {}),
   });
 }

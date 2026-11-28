@@ -316,10 +316,16 @@ To run it from the GitHub web UI:
   Gemini clients (and real PostgreSQL 16 + real `startOracleServer()` + real
   `runScientificForecastPipeline` in `forecast-production-integration.test.ts`)
   to exercise deterministic CI paths, including simulated provider failures
-  (`429`/`502`/`504`) and scientific pipeline failures (`422`/`500`) without
+  (`429`/`502`/`503`/`504`) and scientific pipeline failures (`422`/`500`) without
   mutating live production. Those mocked-Gemini CI suites must never be
   represented as a replacement for running `npm run verify:forecast:prod`
   against the deployed service.
+- **Transient vs. permanent failure classification & client headroom**:
+  `npm run verify:forecast:prod` defaults to `--forecast-timeout-ms 45000`
+  (above `MAX_GEMINI_TIMEOUT_MS = 30000` plus downstream evidence harvesting)
+  and classifies probe failures in `failureBreakdown` (`transientProviderFailures`
+  for retryable `429`/`502`/`503`/`504` vs. `permanentProviderFailures`,
+  `pipelineFailures`, `clientNetworkOrTimeouts`, and `otherFailures`).
 
 ---
 
@@ -334,8 +340,9 @@ and CI workflows using placeholder formats only:
 | Backend runtime (`src/server/index.ts`) | `DATABASE_URL` | Required when running backend | PostgreSQL 16+ connection string for the restricted `oracle_app` runtime role, e.g. `postgresql://oracle_app:<password>@<host>/<dbname>?sslmode=require` |
 | Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_API_KEY` | Optional (required for AI question interpretation on `POST /v1/forecasts`) | Server-only Google Gemini API key (`<your-gemini-api-key>`). Set on Render **Environment** as a secret variable; never prefix with `VITE_` or commit real keys. When unset, archive/deterministic features continue running safely and AI forecasting explicitly reports unavailable |
 | Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_MODEL` | Optional (default `gemini-3.8-flash`) | Gemini model identifier supporting `generateContent` + structured JSON schema output for canonical question parsing, e.g. `gemini-3.8-flash`. No silent fallback to older models occurs if the configured model is unavailable |
-| Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_TIMEOUT_MS` | Optional (default `12000`, clamped `1000..30000`) | Per-request timeout in milliseconds for server-side Gemini calls |
-| Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_MAX_ATTEMPTS` | Optional (default `2`, clamped `1..3`) | Maximum SDK retry attempts per Gemini request |
+| Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_TIMEOUT_MS` | Optional (default `25000`, clamped `1000..30000`) | Total server-side request deadline in milliseconds per Gemini interpretation call (covers all retry attempts and backoff delays, capped at `30000` ms) |
+| Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_ATTEMPT_TIMEOUT_MS` | Optional (default `round(GEMINI_TIMEOUT_MS * 0.6)` = `15000` when `GEMINI_MAX_ATTEMPTS >= 2`, or `GEMINI_TIMEOUT_MS` when `1`; clamped `1000..GEMINI_TIMEOUT_MS`) | Fresh per-attempt HTTP timeout in milliseconds so a single stalled Gemini upstream attempt fails fast enough for bounded retries to run within `GEMINI_TIMEOUT_MS` |
+| Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_MAX_ATTEMPTS` | Optional (default `3`, clamped `1..3`) | Maximum bounded attempts per Gemini request (`GeminiQuestionInterpreter` owns retries with equal-jitter exponential backoff `600..3000` ms; `@google/genai` SDK `retryOptions.attempts` is pinned to `1` so retries never multiply across layers) |
 | Backend runtime (`src/server/index.ts`) | `PORT` | Optional (default `3001`) | TCP port for the Node.js HTTP read API & static SPA server |
 | Backend runtime (`src/server/index.ts`) | `HOST` | Optional (default `0.0.0.0`) | Bind address for the Node.js HTTP read API & static SPA server |
 | Backend runtime (`src/server/index.ts`) | `ORACLE_PUBLICATION_TOKEN` | Optional (fail-closed if unset) | High-entropy bearer secret (>= 16 chars) authorizing trusted server-side calls to `POST /v1/publications` and `POST /v1/predictions/:id/events` |
