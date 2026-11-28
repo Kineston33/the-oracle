@@ -239,6 +239,24 @@ export {
   type ForecastHttpResponsePayload,
   type ForecastServiceDeps,
 } from './forecast-service.ts';
+export {
+  DEFAULT_EXPECTED_GEMINI_MODEL,
+  DEFAULT_FORECAST_TIMEOUT_MS,
+  DEFAULT_HEALTH_TIMEOUT_MS,
+  PRODUCTION_VERIFICATION_PROBES,
+  detectSecretLeaks,
+  formatProductionVerificationReport,
+  isForecastProdMainModule,
+  parseProductionVerificationCliArgs,
+  runForecastProductionVerificationCli,
+  validateVerificationTargetUrl,
+  verifyForecastProductionIntegration,
+  type ForecastProductionVerificationReport,
+  type ParsedProductionCliArgs,
+  type ProductionForecastCheckResult,
+  type ProductionForecastCheckStatus,
+  type VerifyForecastProductionOptions,
+} from './forecast-production-integration.ts';
 
 export interface StartOracleServerOptions {
   /**

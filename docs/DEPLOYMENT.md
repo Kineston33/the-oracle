@@ -237,6 +237,90 @@ When started via `npm start` (`node build/server/index.js`) or
     (`outcomeKind: "provider-unavailable"`) on `POST /v1/forecasts` rather than
     crashing or pretending Gemini is active.
 
+### Verifiable Production Integration Check (`npm run verify:forecast:prod`)
+
+To verify the full live `POST /v1/forecasts` flow against a deployed Render
+service (real Gemini `gemini-3.8-flash` question interpretation → canonical
+identity validation/resolution → `EvidenceHarvester` → `runScientificForecastPipeline`)
+**without mocks, without modifying Render env vars, and without publishing
+official predictions**:
+
+```bash
+npm run verify:forecast:prod -- --url "https://<your-render-service>.onrender.com"
+```
+
+Pass `--json` for machine-readable output or set `ORACLE_BASE_URL` in the
+environment instead of `--url`.
+
+#### Running From GitHub Actions in Your Browser (No Local Terminal or GitHub Secrets Needed)
+
+The repository includes a **manual-only** GitHub Actions workflow
+(`.github/workflows/verify-forecast-production.yml` — **"Verify Production
+Forecast Flow (Manual)"**) restricted exclusively to **`workflow_dispatch` on
+`main` (`refs/heads/main`)** and wired to the fixed production backend URL
+`https://the-oracle-wiq1.onrender.com`. It never runs automatically on pushes,
+pull requests, or deployments, rejects execution from non-`main` branches before
+installing dependencies or contacting Render, accepts no custom target URL
+input, and requires **zero GitHub secrets** (`GEMINI_API_KEY` and `DATABASE_URL`
+stay exclusively on Render).
+
+To run it from the GitHub web UI:
+
+1. Open the repository on GitHub.
+2. Go to the **Actions** tab.
+3. Select the production verification workflow: **Verify Production Forecast Flow (Manual)**.
+4. Click **Run workflow**, ensure branch **`main`** is selected, and confirm **Run workflow**.
+5. Inspect the workflow run logs and the job Summary (`PASSED` or `FAILED` plus the full verification report).
+
+> **Manual API Usage Notice:** Running this workflow is strictly manual and
+> executes multiple **real `POST /v1/forecasts` calls** against the deployed
+> Render backend, consuming real **Gemini (`gemini-3.8-flash`)** requests and
+> real **evidence-provider (`EvidenceHarvester`)** lookups. Both preflight
+> (`GET /v1/health` and `GET /v1/forecasts/status`) and the initial official
+> ledger snapshot (`GET /v1/predictions?includeDemo=false`) must pass before any
+> `POST` or `DELETE` call is issued; if either gate fails, the verifier records
+> the failure and halts immediately so no Gemini quota is consumed.
+
+#### Safety & Verification Guarantees
+
+- **Gate 1 — Preflight readiness gate before POST/DELETE calls**: checks both
+  `GET /v1/health` and `GET /v1/forecasts/status` first. If either fails or
+  reports Gemini/pipeline unready, records the failure (`abortedAtPreflight: true`,
+  `abortedBeforeForecastPosts: true`, `ledgerVerified: false`, `passed: false`)
+  and stops immediately before any `POST` or `DELETE` calls.
+- **Gate 2 — Initial official ledger snapshot gate before POST/DELETE calls**:
+  before sending any `POST` or `DELETE` requests, fetches
+  `GET /v1/predictions?includeDemo=false` and validates HTTP `200`, valid JSON,
+  integer `officialCount`, `demoCount === 0`, `count` consistency, `predictions`
+  array length, non-demo entries, and non-empty unique official prediction IDs.
+  If this initial read fails or is inconsistent, aborts immediately
+  (`abortedBeforeForecastPosts: true`, `ledgerVerified: false`, `passed: false`),
+  executes zero `POST` and zero `DELETE` requests, marks downstream checks
+  `skipped`, and explicitly reports that ledger immutability could not be
+  verified (never claiming `Ledger mutated: false` without verified snapshots).
+- **Zero mocks & zero fabricated evidence**: executes real HTTPS requests
+  against `/v1/health`, `/v1/forecasts/status`, `/v1/predictions?includeDemo=false`,
+  and `POST /v1/forecasts`. Never injects `submittedEvidence`, fake
+  probabilities, or mock Gemini responses, and rejects `skipped-offline`
+  responses in production mode.
+- **Zero official publication writes**: never invokes `POST /v1/publications` or
+  `POST /v1/predictions/:id/events`, never transmits `ORACLE_PUBLICATION_TOKEN`,
+  and asserts that `officialCount` and sorted official prediction IDs remain
+  identical before and after running the probes.
+- **Zero secret exposure**: refuses target URLs with embedded credentials,
+  enforces HTTPS for non-loopback hosts, redacts errors, and fails immediately
+  if any response payload or header leaks `AIza...`, `postgresql://user:pass@`,
+  or `Bearer` secret patterns.
+- **Distinction from automated CI tests**: `src/server/gemini-forecast.test.ts`
+  and `src/server/forecast-production-integration.test.ts` run with mocked
+  Gemini clients (and real PostgreSQL 16 + real `startOracleServer()` + real
+  `runScientificForecastPipeline` in `forecast-production-integration.test.ts`)
+  to exercise deterministic CI paths, including simulated provider failures
+  (`429`/`502`/`504`) and scientific pipeline failures (`422`/`500`) without
+  mutating live production. Those mocked-Gemini CI suites must never be
+  represented as a replacement for running `npm run verify:forecast:prod`
+  against the deployed service.
+
 ---
 
 ## 3. Environment variables & secrets reference
@@ -277,7 +361,7 @@ workflows from a persistent production database:
 |---|---|---|---|
 | **Local / CI PostgreSQL 16 test instances** (`src/server/postgres-integration.test.ts`, `.github/workflows/postgres-ci.yml`) | Local on-disk `initdb`/`pg_ctl` PostgreSQL 16.16 cluster during `npm test`, plus the `postgres:16` Docker service container in GitHub Actions | **Ephemeral**: created for the test run and destroyed immediately when the test suite or CI job finishes | **No** — used strictly for automated integration verification of DDL, triggers, `SECURITY DEFINER` functions, and API handlers |
 | **Neon temporary PR branches** (`.github/workflows/neon-workflow.yml`) | Provisioned in Neon via `neondatabase/create-branch-action@v6` (`preview/pr-<number>-<head_ref>`) when a PR is opened, reopened, or updated | **Temporary (14-day TTL)**: deleted automatically by `neondatabase/delete-branch-action@v3` when the PR closes, or after 14 days via `expires_at` | **No** — isolated preview branches per PR; not connected to a deployed Node.js backend or production archive |
-| **Persistent production database** *(target architecture, not yet connected)* | Dedicated long-lived PostgreSQL 16+ branch/instance (e.g. Neon `production` branch) initialized with `0001_oracle_ledger_v1_10.sql` | **Persistent append-only ledger**: retains official predictions (`demo: false`), event chains, and idempotency keys indefinitely | **Not yet connected / deployed** — requires injecting `DATABASE_URL` (`oracle_app`) into a hosted Node.js runtime after running migrations and the §2.5 security audit |
+| **Persistent production database** *(Neon `production` branch, project `wispy-cell-45340306`)* | Neon `production` PostgreSQL 16 branch initialized via `.github/workflows/neon-production-migration.yml` (`0001_oracle_ledger_v1_10.sql`, §2.5 security audit verified) | **Persistent append-only ledger**: retains official predictions (`demo: false`), event chains, and idempotency keys indefinitely | **Connected** — the Render Web Service (`https://the-oracle-wiq1.onrender.com`) connects at runtime via `DATABASE_URL` as the restricted `oracle_app` role (`src/server/index.ts`, verified by `verifyRuntimeDatabaseRole()`) |
 
 ---
 
