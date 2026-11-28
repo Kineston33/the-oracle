@@ -15,6 +15,9 @@
  *   - Live Render + live Gemini execution uses `npm run verify:forecast:prod`.
  */
 
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { canonicalIdentity, identityDigest } from '../data/canonical-identity.ts';
@@ -538,6 +541,8 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
 
     expect(report.mocksUsed).toBe(false);
     expect(report.abortedAtPreflight).toBe(false);
+    expect(report.abortedBeforeForecastPosts).toBe(false);
+    expect(report.ledgerVerified).toBe(true);
     expect(report.checks.filter((c) => c.status === 'failed')).toEqual([]);
     expect(report.passed).toBe(true);
     expect(report.secretLeaksDetected).toBe(0);
@@ -576,14 +581,16 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
     expect(faultBoundary?.status).toBe('not-executed-read-only-prod');
 
     const formatted = formatProductionVerificationReport(report);
-    expect(formatted).toContain('Preflight gate:  PASSED');
-    expect(formatted).toContain('Result:          PASSED');
+    expect(formatted).toContain('Preflight gate:   PASSED');
+    expect(formatted).toContain('POST/DELETE gate: PASSED');
+    expect(formatted).toContain('Ledger verified:  true');
+    expect(formatted).toContain('Result:           PASSED');
 
     const countsAfter = await readLedgerRowCounts();
     expect(countsAfter).toEqual(countsBefore);
   });
 
-  it('3. halts before any POST/Gemini calls when /v1/health or /v1/forecasts/status preflight fails, and fails closed on skipped-offline, provider/pipeline faults, or secret leaks', async () => {
+  it('3. halts before any POST/DELETE/Gemini calls on preflight OR initial ledger failure/inconsistency, and fails closed on skipped-offline, provider/pipeline faults, or secret leaks', async () => {
     // 3a. Default production mode MUST fail when EvidenceHarvester is skipped-offline
     const interpreter = new GeminiQuestionInterpreter({
       apiKey: 'AIzaSyFakeTestKeyForStrictProdCheck002',
@@ -608,6 +615,8 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
       includeSecondaryProbe: false,
     });
     expect(strictFailReport.abortedAtPreflight).toBe(false);
+    expect(strictFailReport.abortedBeforeForecastPosts).toBe(false);
+    expect(strictFailReport.ledgerVerified).toBe(true);
     expect(strictFailReport.passed).toBe(false);
     expect(
       strictFailReport.checks.find(
@@ -623,12 +632,14 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
       includeSecondaryProbe: false,
     });
     expect(offlineOptInReport.abortedAtPreflight).toBe(false);
+    expect(offlineOptInReport.abortedBeforeForecastPosts).toBe(false);
+    expect(offlineOptInReport.ledgerVerified).toBe(true);
     expect(
       offlineOptInReport.checks.filter((c) => c.status === 'failed'),
     ).toEqual([]);
     expect(offlineOptInReport.passed).toBe(true);
 
-    // 3b. Preflight /v1/health failure halts BEFORE any POST /v1/forecasts calls
+    // 3b. Preflight /v1/health failure halts BEFORE any POST or DELETE requests
     const healthFailMethods: string[] = [];
     const healthFailFetch: typeof globalThis.fetch = async (input, init) => {
       const url = String(input);
@@ -664,6 +675,9 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
     });
     expect(healthAbortReport.passed).toBe(false);
     expect(healthAbortReport.abortedAtPreflight).toBe(true);
+    expect(healthAbortReport.abortedBeforeForecastPosts).toBe(true);
+    expect(healthAbortReport.ledgerVerified).toBe(false);
+    expect(healthAbortReport.ledgerBaseline.mutated).toBeNull();
     expect(healthFailMethods).toEqual([
       'GET /v1/health',
       'GET /v1/forecasts/status',
@@ -677,10 +691,12 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
       )?.status,
     ).toBe('skipped');
     const healthAbortText = formatProductionVerificationReport(healthAbortReport);
-    expect(healthAbortText).toContain('Preflight gate:  ABORTED before POST calls');
-    expect(healthAbortText).toContain('Result:          FAILED');
+    expect(healthAbortText).toContain('Preflight gate:   ABORTED before POST calls');
+    expect(healthAbortText).toContain('Ledger verified:  false');
+    expect(healthAbortText).toContain('NOT VERIFIED');
+    expect(healthAbortText).toContain('Result:           FAILED');
 
-    // 3c. Preflight /v1/forecasts/status failure (e.g. unconfigured Gemini or wrong model) halts BEFORE any POST calls
+    // 3c. Preflight /v1/forecasts/status failure (unconfigured Gemini on real startOracleServer) halts BEFORE any POST/DELETE calls
     const statusFailMethods: string[] = [];
     const unconfiguredSrv = await startOracleServer({
       databaseUrl: cluster.appConnectionString,
@@ -702,6 +718,8 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
     });
     expect(statusAbortReport.passed).toBe(false);
     expect(statusAbortReport.abortedAtPreflight).toBe(true);
+    expect(statusAbortReport.abortedBeforeForecastPosts).toBe(true);
+    expect(statusAbortReport.ledgerVerified).toBe(false);
     expect(statusFailMethods).toEqual([
       'GET /v1/health',
       'GET /v1/forecasts/status',
@@ -719,7 +737,253 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
       )?.status,
     ).toBe('skipped');
 
-    // 3d. Passing preflight + POST 502 provider error + leaked API key detection & redaction
+    // 3d. Passing preflight + initial ledger snapshot HTTP/JSON failure halts BEFORE any POST or DELETE
+    const ledgerFailCases: Array<{
+      label: string;
+      makeResponse: () => Response;
+    }> = [
+      {
+        label: 'http-500-ledger-read',
+        makeResponse: () =>
+          new Response(JSON.stringify({ error: 'db_unavailable' }), {
+            status: 500,
+          }),
+      },
+      {
+        label: 'malformed-json-ledger-read',
+        makeResponse: () => new Response('{not valid json', { status: 200 }),
+      },
+    ];
+
+    for (const tc of ledgerFailCases) {
+      const seenCalls: string[] = [];
+      const ledgerFailFetch: typeof globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        seenCalls.push(`${method} ${new URL(url).pathname}`);
+        if (method === 'POST' || method === 'DELETE') {
+          throw new Error(
+            `${tc.label}: unexpected ${method} after initial ledger failure`,
+          );
+        }
+        if (url.endsWith('/v1/health')) {
+          return new Response(
+            JSON.stringify({
+              status: 'ok',
+              service: 'the-oracle',
+              protocolVersion: '1.10',
+              runtimeRole: 'oracle_app',
+              scientificPipeline: { available: true },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/forecasts/status')) {
+          return new Response(
+            JSON.stringify({
+              endpoint: 'POST /v1/forecasts',
+              aiInterpretation: {
+                providerId: 'gemini',
+                configured: true,
+                status: 'ready',
+                model: DEFAULT_GEMINI_MODEL,
+              },
+              scientificPipeline: {
+                version: FORECAST_PIPELINE_VERSION,
+                available: true,
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/v1/predictions')) {
+          return tc.makeResponse();
+        }
+        return new Response('Not Found', { status: 404 });
+      };
+
+      const ledgerAbortReport = await verifyForecastProductionIntegration({
+        baseUrl: 'https://oracle.example.com',
+        expectedModel: DEFAULT_GEMINI_MODEL,
+        fetchImpl: ledgerFailFetch,
+      });
+
+      expect(ledgerAbortReport.passed).toBe(false);
+      expect(ledgerAbortReport.abortedAtPreflight).toBe(false);
+      expect(ledgerAbortReport.abortedBeforeForecastPosts).toBe(true);
+      expect(ledgerAbortReport.ledgerVerified).toBe(false);
+      expect(ledgerAbortReport.ledgerBaseline).toEqual({
+        officialCountBefore: null,
+        officialCountAfter: null,
+        mutated: null,
+      });
+      expect(seenCalls).toEqual([
+        'GET /v1/health',
+        'GET /v1/forecasts/status',
+        'GET /v1/predictions',
+      ]);
+      expect(
+        seenCalls.some((c) => c.startsWith('POST ') || c.startsWith('DELETE ')),
+      ).toBe(false);
+      expect(
+        ledgerAbortReport.checks.find((c) => c.id === 'ledger-baseline-before')
+          ?.status,
+      ).toBe('failed');
+      for (const skippedId of [
+        'http-input-validation-contract',
+        'real-gemini-to-pipeline-quantitative',
+        'real-gemini-to-pipeline-non-quantitative',
+        'real-gemini-incomplete-abstention',
+        'real-gemini-non-forecastable-rejection',
+        'ledger-immutability-post-run',
+      ]) {
+        const chk = ledgerAbortReport.checks.find((c) => c.id === skippedId);
+        expect(chk?.status).toBe('skipped');
+        expect(chk?.summary).toContain('ledger immutability could not be verified');
+      }
+      const ledgerAbortText = formatProductionVerificationReport(ledgerAbortReport);
+      expect(ledgerAbortText).toContain('POST/DELETE gate: ABORTED before POST/DELETE');
+      expect(ledgerAbortText).toContain('Ledger verified:  false');
+      expect(ledgerAbortText).toContain('NOT VERIFIED');
+      expect(ledgerAbortText).not.toContain('Ledger mutated:   false');
+    }
+
+    // 3e. Passing preflight + inconsistent officialCount, demoCount, count, or prediction IDs halts BEFORE any POST or DELETE
+    const inconsistentLedgerCases: Array<{
+      label: string;
+      payload: Record<string, unknown>;
+    }> = [
+      {
+        label: 'officialCount-mismatch',
+        payload: {
+          predictions: [{ id: 'ORC-2026-0001', demo: false }],
+          count: 1,
+          officialCount: 2,
+          demoCount: 0,
+        },
+      },
+      {
+        label: 'demoCount-nonzero',
+        payload: {
+          predictions: [],
+          count: 0,
+          officialCount: 0,
+          demoCount: 1,
+        },
+      },
+      {
+        label: 'count-mismatch',
+        payload: {
+          predictions: [{ id: 'ORC-2026-0001', demo: false }],
+          count: 9,
+          officialCount: 1,
+          demoCount: 0,
+        },
+      },
+      {
+        label: 'duplicate-official-ids',
+        payload: {
+          predictions: [
+            { id: 'ORC-2026-0001', demo: false },
+            { id: 'ORC-2026-0001', demo: false },
+          ],
+          count: 2,
+          officialCount: 2,
+          demoCount: 0,
+        },
+      },
+      {
+        label: 'missing-or-empty-id',
+        payload: {
+          predictions: [{ id: '', demo: false }],
+          count: 1,
+          officialCount: 1,
+          demoCount: 0,
+        },
+      },
+      {
+        label: 'demo-record-leaked-into-official-list',
+        payload: {
+          predictions: [{ id: 'ORC-2026-0001', demo: true }],
+          count: 1,
+          officialCount: 1,
+          demoCount: 0,
+        },
+      },
+    ];
+
+    for (const ic of inconsistentLedgerCases) {
+      const seenCalls: string[] = [];
+      const inconsistentFetch: typeof globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        seenCalls.push(`${method} ${new URL(url).pathname}`);
+        if (method === 'POST' || method === 'DELETE') {
+          throw new Error(
+            `${ic.label}: unexpected ${method} after inconsistent ledger snapshot`,
+          );
+        }
+        if (url.endsWith('/v1/health')) {
+          return new Response(
+            JSON.stringify({
+              status: 'ok',
+              service: 'the-oracle',
+              protocolVersion: '1.10',
+              runtimeRole: 'oracle_app',
+              scientificPipeline: { available: true },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/forecasts/status')) {
+          return new Response(
+            JSON.stringify({
+              endpoint: 'POST /v1/forecasts',
+              aiInterpretation: {
+                providerId: 'gemini',
+                configured: true,
+                status: 'ready',
+                model: DEFAULT_GEMINI_MODEL,
+              },
+              scientificPipeline: {
+                version: FORECAST_PIPELINE_VERSION,
+                available: true,
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/v1/predictions')) {
+          return new Response(JSON.stringify(ic.payload), { status: 200 });
+        }
+        return new Response('Not Found', { status: 404 });
+      };
+
+      const icReport = await verifyForecastProductionIntegration({
+        baseUrl: 'https://oracle.example.com',
+        expectedModel: DEFAULT_GEMINI_MODEL,
+        fetchImpl: inconsistentFetch,
+      });
+      expect(icReport.passed).toBe(false);
+      expect(icReport.abortedAtPreflight).toBe(false);
+      expect(icReport.abortedBeforeForecastPosts).toBe(true);
+      expect(icReport.ledgerVerified).toBe(false);
+      expect(icReport.ledgerBaseline.mutated).toBeNull();
+      expect(seenCalls).toEqual([
+        'GET /v1/health',
+        'GET /v1/forecasts/status',
+        'GET /v1/predictions',
+      ]);
+      expect(
+        seenCalls.some((c) => c.startsWith('POST ') || c.startsWith('DELETE ')),
+      ).toBe(false);
+      expect(
+        icReport.checks.find((c) => c.id === 'ledger-baseline-before')?.status,
+      ).toBe('failed');
+    }
+
+    // 3f. Passing preflight + passing initial ledger + POST 502 provider error + leaked API key + post-run ledger failure
+    let predictionGets = 0;
     const badPostFetch: typeof globalThis.fetch = async (input, init) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
@@ -751,14 +1015,20 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
         );
       }
       if (url.includes('/v1/predictions')) {
-        return new Response(
-          JSON.stringify({
-            predictions: [],
-            officialCount: 0,
-            demoCount: 0,
-          }),
-          { status: 200 },
-        );
+        predictionGets += 1;
+        if (predictionGets === 1) {
+          return new Response(
+            JSON.stringify({
+              predictions: [],
+              officialCount: 0,
+              demoCount: 0,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ error: 'post_check_failed' }), {
+          status: 500,
+        });
       }
       if (method === 'DELETE') {
         return new Response(JSON.stringify({ error: 'method_not_allowed' }), {
@@ -825,18 +1095,29 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
       fetchImpl: badPostFetch,
     });
     expect(failReport.abortedAtPreflight).toBe(false);
+    expect(failReport.abortedBeforeForecastPosts).toBe(false);
+    expect(failReport.ledgerVerified).toBe(false);
+    expect(failReport.ledgerBaseline.mutated).toBeNull();
     expect(failReport.passed).toBe(false);
     expect(failReport.secretLeaksDetected).toBeGreaterThan(0);
     expect(
       failReport.checks.find((c) => c.id === 'preflight-forecasts-status')?.status,
     ).toBe('passed');
     expect(
+      failReport.checks.find((c) => c.id === 'ledger-baseline-before')?.status,
+    ).toBe('passed');
+    expect(
       failReport.checks.find((c) => c.id === 'real-gemini-to-pipeline-quantitative')
+        ?.status,
+    ).toBe('failed');
+    expect(
+      failReport.checks.find((c) => c.id === 'ledger-immutability-post-run')
         ?.status,
     ).toBe('failed');
     // Ensure report text redacts the leaked API key rather than repeating it
     const reportText = formatProductionVerificationReport(failReport);
     expect(reportText).not.toContain('AIzaSyDoNotEchoThisSecret123456789');
+    expect(reportText).toContain('NOT VERIFIED');
   });
 
   it('4. deduplicates against real PostgreSQL 16 official records, enforces zero ledger writes, and exercises empirical/baseline/partial/error outcomes via startOracleServer', async () => {
@@ -1416,5 +1697,95 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
 
     const countsFinal = await readLedgerRowCounts();
     expect(countsFinal).toEqual(countsAfterSeed);
+  });
+
+  it('5. restricts .github/workflows/verify-forecast-production.yml strictly to workflow_dispatch from refs/heads/main with fixed URL and zero secrets', () => {
+    const workflowPath = resolve(
+      process.cwd(),
+      '.github/workflows/verify-forecast-production.yml',
+    );
+    const workflowYaml = readFileSync(workflowPath, 'utf8');
+
+    // Exclusive manual trigger, no configurable URL inputs, minimal permissions, zero secrets
+    expect(workflowYaml).toMatch(/^on:\s*\n\s+workflow_dispatch:\s*\{\}\s*\n/m);
+    expect(workflowYaml).not.toMatch(/^\s+(push|pull_request|pull_request_target|schedule|deployment|workflow_run):/m);
+    expect(workflowYaml).not.toMatch(/^\s+inputs:/m);
+    expect(workflowYaml).toMatch(/permissions:\s*\n\s+contents:\s*read\b/);
+    expect(workflowYaml).toContain('concurrency:');
+    expect(workflowYaml).toContain('node-version: 22');
+    expect(workflowYaml).toContain('npm ci');
+    expect(workflowYaml).toContain(
+      'npm run verify:forecast:prod -- --url https://the-oracle-wiq1.onrender.com',
+    );
+    expect(workflowYaml).not.toContain('secrets.');
+
+    // Job-level `if:` strictly requires workflow_dispatch AND refs/heads/main
+    expect(workflowYaml).toMatch(
+      /if:\s*>-\s*\n\s+github\.event_name\s*==\s*'workflow_dispatch'\s*&&\s*\n\s+github\.ref\s*==\s*'refs\/heads\/main'/,
+    );
+
+    // Initial validation step executes BEFORE checkout, npm ci, and verifier
+    const guardIdx = workflowYaml.indexOf(
+      'Verify manual workflow_dispatch trigger on main branch only',
+    );
+    const checkoutIdx = workflowYaml.indexOf('actions/checkout@v4');
+    const installIdx = workflowYaml.indexOf('npm ci');
+    const verifyIdx = workflowYaml.indexOf('npm run verify:forecast:prod');
+    expect(guardIdx).toBeGreaterThan(-1);
+    expect(checkoutIdx).toBeGreaterThan(guardIdx);
+    expect(installIdx).toBeGreaterThan(checkoutIdx);
+    expect(verifyIdx).toBeGreaterThan(installIdx);
+
+    // Extract and run the exact bash guard script against allowed and rejected refs/events
+    const runMatch = workflowYaml.match(
+      /Verify manual workflow_dispatch trigger on main branch only[\s\S]*?run:\s*\|\s*\n([\s\S]*?)\n\s+- name:\s*Checkout repository/,
+    );
+    expect(runMatch?.[1]).toBeTruthy();
+    const guardScript = runMatch![1]!.replace(/^          /gm, '');
+
+    const runGuard = (env: {
+      EVENT_NAME: string;
+      GIT_REF: string;
+      GIT_REF_NAME: string;
+    }) =>
+      spawnSync('bash', ['-c', guardScript], {
+        env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...env },
+        encoding: 'utf8',
+      });
+
+    // Reject non-main branches even with workflow_dispatch
+    const arenaBranchRun = runGuard({
+      EVENT_NAME: 'workflow_dispatch',
+      GIT_REF: 'refs/heads/arena/12449f40-the-oracle',
+      GIT_REF_NAME: 'arena/12449f40-the-oracle',
+    });
+    expect(arenaBranchRun.status).toBe(1);
+    expect(arenaBranchRun.stdout + arenaBranchRun.stderr).toContain(
+      'refs/heads/main',
+    );
+
+    const tagRun = runGuard({
+      EVENT_NAME: 'workflow_dispatch',
+      GIT_REF: 'refs/tags/v1.0.0',
+      GIT_REF_NAME: 'v1.0.0',
+    });
+    expect(tagRun.status).toBe(1);
+
+    // Reject non-workflow_dispatch events even on refs/heads/main
+    const prRun = runGuard({
+      EVENT_NAME: 'pull_request',
+      GIT_REF: 'refs/heads/main',
+      GIT_REF_NAME: 'main',
+    });
+    expect(prRun.status).toBe(1);
+    expect(prRun.stdout + prRun.stderr).toContain('workflow_dispatch');
+
+    // Allow ONLY workflow_dispatch on refs/heads/main
+    const mainDispatchRun = runGuard({
+      EVENT_NAME: 'workflow_dispatch',
+      GIT_REF: 'refs/heads/main',
+      GIT_REF_NAME: 'main',
+    });
+    expect(mainDispatchRun.status).toBe(0);
   });
 });

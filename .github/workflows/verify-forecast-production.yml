@@ -13,18 +13,26 @@ concurrency:
 jobs:
   verify_forecast_production:
     name: Verify Live Render POST /v1/forecasts (Zero Mocks, Read-Only)
-    if: github.event_name == 'workflow_dispatch'
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
-      - name: Verify manual workflow_dispatch trigger
+      - name: Verify manual workflow_dispatch trigger on main branch only
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GIT_REF: ${{ github.ref }}
+          GIT_REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           if [ "${EVENT_NAME}" != "workflow_dispatch" ]; then
             echo "::error::This workflow can only be executed manually via workflow_dispatch."
+            exit 1
+          fi
+          if [ "${GIT_REF}" != "refs/heads/main" ] || [ "${GIT_REF_NAME}" != "main" ]; then
+            echo "::error::Production verification can only run from refs/heads/main (got ref='${GIT_REF}', ref_name='${GIT_REF_NAME}')."
             exit 1
           fi
 

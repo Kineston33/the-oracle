@@ -106,6 +106,8 @@ export interface ForecastProductionVerificationReport {
   readonly durationMs: number;
   readonly passed: boolean;
   readonly abortedAtPreflight: boolean;
+  readonly abortedBeforeForecastPosts: boolean;
+  readonly ledgerVerified: boolean;
   readonly expectedModel: string;
   readonly observedService: {
     readonly protocolVersion: string | null;
@@ -293,6 +295,117 @@ async function performHttpJsonRequest(
       leakedPatterns: [],
     };
   }
+}
+
+interface OfficialLedgerSnapshot {
+  readonly officialCount: number;
+  readonly sortedOfficialIds: readonly string[];
+}
+
+function parseOfficialLedgerSnapshot(
+  outcome: HttpCallOutcome,
+): { readonly errors: readonly string[]; readonly snapshot: OfficialLedgerSnapshot | null } {
+  const errors: string[] = [];
+
+  if (outcome.networkError) {
+    errors.push(`Network error: ${outcome.networkError}`);
+  } else if (outcome.status !== 200) {
+    errors.push(`Expected HTTP 200, received ${String(outcome.status)}`);
+  } else if (outcome.parseError !== null || !isPlainObject(outcome.json)) {
+    errors.push(
+      `Invalid JSON response${outcome.parseError ? `: ${outcome.parseError}` : ''}`,
+    );
+  } else {
+    const preds = outcome.json.predictions;
+    const officialCount = outcome.json.officialCount;
+    const demoCount = outcome.json.demoCount;
+    const count = outcome.json.count;
+
+    if (!Array.isArray(preds)) {
+      errors.push('Missing or non-array predictions field');
+    }
+    if (
+      typeof officialCount !== 'number' ||
+      !Number.isInteger(officialCount) ||
+      officialCount < 0
+    ) {
+      errors.push(
+        `officialCount must be a non-negative integer (got ${String(officialCount)})`,
+      );
+    }
+    if (demoCount !== 0) {
+      errors.push(`Expected demoCount === 0, got ${String(demoCount)}`);
+    }
+    if (
+      count !== undefined &&
+      (typeof count !== 'number' ||
+        !Number.isInteger(count) ||
+        count !== officialCount)
+    ) {
+      errors.push(
+        `count (${String(count)}) inconsistent with officialCount (${String(officialCount)})`,
+      );
+    }
+
+    if (
+      Array.isArray(preds) &&
+      typeof officialCount === 'number' &&
+      Number.isInteger(officialCount) &&
+      officialCount >= 0
+    ) {
+      if (preds.length !== officialCount) {
+        errors.push(
+          `officialCount (${officialCount}) !== predictions.length (${preds.length})`,
+        );
+      }
+      const seenIds = new Set<string>();
+      for (let i = 0; i < preds.length; i++) {
+        const entry = preds[i];
+        if (!isPlainObject(entry)) {
+          errors.push(`predictions[${i}] is not an object`);
+          continue;
+        }
+        if (entry.demo === true || (entry.demo !== undefined && entry.demo !== false)) {
+          errors.push(
+            `predictions[${i}] reported demo=${String(entry.demo)} when includeDemo=false`,
+          );
+        }
+        if (
+          typeof entry.id !== 'string' ||
+          entry.id.trim().length === 0 ||
+          entry.id.trim() !== entry.id
+        ) {
+          errors.push(
+            `predictions[${i}].id must be a non-empty trimmed string (got ${String(entry.id)})`,
+          );
+          continue;
+        }
+        if (seenIds.has(entry.id)) {
+          errors.push(`Duplicate official prediction id '${entry.id}'`);
+          continue;
+        }
+        seenIds.add(entry.id);
+      }
+
+      if (errors.length === 0 && outcome.leakedPatterns.length === 0) {
+        return {
+          errors: [],
+          snapshot: {
+            officialCount,
+            sortedOfficialIds: Object.freeze([...seenIds].sort()),
+          },
+        };
+      }
+    }
+  }
+
+  if (outcome.leakedPatterns.length > 0) {
+    errors.push(
+      `Secret pattern detected: ${outcome.leakedPatterns.join(', ')}`,
+    );
+  }
+
+  return { errors, snapshot: null };
 }
 
 function validateAiInterpretationBlock(
@@ -932,6 +1045,8 @@ export async function verifyForecastProductionIntegration(
       durationMs,
       passed: false,
       abortedAtPreflight: true,
+      abortedBeforeForecastPosts: true,
+      ledgerVerified: false,
       expectedModel,
       observedService,
       ledgerBaseline: {
@@ -942,7 +1057,7 @@ export async function verifyForecastProductionIntegration(
       secretLeaksDetected,
       checks: Object.freeze(checks),
       limitations: Object.freeze([
-        'Verification halted at preflight (/v1/health or /v1/forecasts/status failed); no POST /v1/forecasts calls or Gemini requests were executed.',
+        'Verification halted at preflight (/v1/health or /v1/forecasts/status failed); no POST /v1/forecasts calls or Gemini requests were executed and the official ledger could not be verified.',
         'Live production verification cannot force upstream Gemini HTTP 429/502/504 or scientific pipeline runtime faults without altering Render configuration; those error paths are verified in automated real-PostgreSQL local HTTP integration tests.',
       ]),
     });
@@ -959,37 +1074,11 @@ export async function verifyForecastProductionIntegration(
   );
   recordOutcomeLeaks(ledgerBeforeRes);
 
-  const ledgerBeforeErrors: string[] = [];
-  if (ledgerBeforeRes.networkError) {
-    ledgerBeforeErrors.push(`Network error: ${ledgerBeforeRes.networkError}`);
-  } else if (ledgerBeforeRes.status !== 200) {
-    ledgerBeforeErrors.push(`Expected HTTP 200, received ${String(ledgerBeforeRes.status)}`);
-  } else if (!isPlainObject(ledgerBeforeRes.json)) {
-    ledgerBeforeErrors.push('Invalid JSON response');
-  } else {
-    const preds = ledgerBeforeRes.json.predictions;
-    const officialCount = ledgerBeforeRes.json.officialCount;
-    const demoCount = ledgerBeforeRes.json.demoCount;
-    if (!Array.isArray(preds) || typeof officialCount !== 'number') {
-      ledgerBeforeErrors.push('Missing predictions array or officialCount');
-    } else if (demoCount !== 0) {
-      ledgerBeforeErrors.push(`Expected demoCount === 0, got ${String(demoCount)}`);
-    } else if (officialCount !== preds.length) {
-      ledgerBeforeErrors.push(
-        `officialCount (${officialCount}) !== predictions.length (${preds.length})`,
-      );
-    } else {
-      baselineOfficialCount = officialCount;
-      baselineOfficialIds = preds
-        .map((p) => (isPlainObject(p) && typeof p.id === 'string' ? p.id : ''))
-        .filter((id) => id.length > 0)
-        .sort();
-    }
-  }
-  if (ledgerBeforeRes.leakedPatterns.length > 0) {
-    ledgerBeforeErrors.push(
-      `Secret pattern detected: ${ledgerBeforeRes.leakedPatterns.join(', ')}`,
-    );
+  const ledgerBeforeParsed = parseOfficialLedgerSnapshot(ledgerBeforeRes);
+  const ledgerBeforeErrors = [...ledgerBeforeParsed.errors];
+  if (ledgerBeforeParsed.snapshot !== null) {
+    baselineOfficialCount = ledgerBeforeParsed.snapshot.officialCount;
+    baselineOfficialIds = [...ledgerBeforeParsed.snapshot.sortedOfficialIds];
   }
 
   checks.push({
@@ -1008,6 +1097,99 @@ export async function verifyForecastProductionIntegration(
       officialIdsCount: baselineOfficialIds.length,
     },
   });
+
+  // ---------------------------------------------------------------------------
+  // Mandatory Ledger Baseline Gate — Stop BEFORE any POST or DELETE requests
+  // if the initial official ledger snapshot failed or was inconsistent.
+  // ---------------------------------------------------------------------------
+  if (ledgerBeforeErrors.length > 0 || ledgerBeforeParsed.snapshot === null) {
+    const ledgerAbortReason =
+      'Aborted before POST/DELETE requests: initial official ledger snapshot failed or was inconsistent; ledger immutability could not be verified';
+    const postLedgerSkippedChecks: Array<{ id: string; name: string }> = [
+      {
+        id: 'http-input-validation-contract',
+        name: 'POST /v1/forecasts HTTP input validation, anti-SSRF, & trust-boundary rejections',
+      },
+      {
+        id: 'real-gemini-to-pipeline-quantitative',
+        name: 'Real Gemini -> canonical identity -> scientific pipeline (quantitative question)',
+      },
+      {
+        id: 'real-gemini-to-pipeline-non-quantitative',
+        name: 'Real Gemini -> canonical identity -> scientific pipeline (non-quantitative question)',
+      },
+      {
+        id: 'real-gemini-incomplete-abstention',
+        name: 'Real Gemini incomplete/ambiguous question fail-closed abstention check',
+      },
+      {
+        id: 'real-gemini-non-forecastable-rejection',
+        name: 'Real Gemini non-forecastable input fail-closed rejection check',
+      },
+      {
+        id: 'ledger-immutability-post-run',
+        name: 'GET /v1/predictions?includeDemo=false post-run zero-publication check',
+      },
+    ];
+    for (const sc of postLedgerSkippedChecks) {
+      checks.push({
+        id: sc.id,
+        name: sc.name,
+        status: 'skipped',
+        httpStatus: null,
+        durationMs: 0,
+        outcomeKind: null,
+        summary: ledgerAbortReason,
+        details: {
+          abortedBeforeForecastPosts: true,
+          ledgerVerified: false,
+        },
+      });
+    }
+    checks.push({
+      id: 'provider-and-pipeline-fault-injection-boundary',
+      name: 'Provider & scientific pipeline fault-injection boundary (live production read-only)',
+      status: 'not-executed-read-only-prod',
+      httpStatus: null,
+      durationMs: 0,
+      outcomeKind: null,
+      summary:
+        'Live production Render environment variables and internal executors are never modified; simulated 429/502/504 provider failures and 422/500 scientific pipeline failures are verified in local real-PostgreSQL HTTP integration tests.',
+      details: {
+        readOnlyProductionTarget: true,
+        abortedBeforeForecastPosts: true,
+      },
+    });
+
+    const finishedAt = nowFn();
+    const durationMs = Math.max(0, Date.now() - startedMs);
+    return Object.freeze({
+      suiteVersion: '1.0.0',
+      mode: 'real-http-production-verifier',
+      mocksUsed: false,
+      targetBaseUrl,
+      startedAt,
+      finishedAt,
+      durationMs,
+      passed: false,
+      abortedAtPreflight: false,
+      abortedBeforeForecastPosts: true,
+      ledgerVerified: false,
+      expectedModel,
+      observedService,
+      ledgerBaseline: {
+        officialCountBefore: null,
+        officialCountAfter: null,
+        mutated: null,
+      },
+      secretLeaksDetected,
+      checks: Object.freeze(checks),
+      limitations: Object.freeze([
+        'Verification halted before any POST or DELETE requests because initial official ledger snapshot (GET /v1/predictions?includeDemo=false) failed or was inconsistent; official ledger immutability could not be verified.',
+        'Live production verification cannot force upstream Gemini HTTP 429/502/504 or scientific pipeline runtime faults without altering Render configuration; those error paths are verified in automated real-PostgreSQL local HTTP integration tests.',
+      ]),
+    });
+  }
 
   // ---------------------------------------------------------------------------
   // 4. Input Validation, Anti-SSRF & Trust-Boundary Contract (Pre-Gemini)
@@ -1462,42 +1644,25 @@ export async function verifyForecastProductionIntegration(
   );
   recordOutcomeLeaks(ledgerAfterRes);
 
-  const ledgerAfterErrors: string[] = [];
-  if (ledgerAfterRes.networkError) {
-    ledgerAfterErrors.push(`Network error: ${ledgerAfterRes.networkError}`);
-  } else if (ledgerAfterRes.status !== 200) {
-    ledgerAfterErrors.push(`Expected HTTP 200, received ${String(ledgerAfterRes.status)}`);
-  } else if (!isPlainObject(ledgerAfterRes.json)) {
-    ledgerAfterErrors.push('Invalid JSON response');
-  } else {
-    const preds = ledgerAfterRes.json.predictions;
-    const officialCount = ledgerAfterRes.json.officialCount;
-    if (!Array.isArray(preds) || typeof officialCount !== 'number') {
-      ledgerAfterErrors.push('Missing predictions array or officialCount');
-    } else {
-      afterOfficialCount = officialCount;
-      const afterIds = preds
-        .map((p) => (isPlainObject(p) && typeof p.id === 'string' ? p.id : ''))
-        .filter((id) => id.length > 0)
-        .sort();
-      const sameIds =
-        afterIds.length === baselineOfficialIds.length &&
-        afterIds.every((id, i) => id === baselineOfficialIds[i]);
-      ledgerMutated =
-        baselineOfficialCount === null ||
-        afterOfficialCount !== baselineOfficialCount ||
-        !sameIds;
-      if (ledgerMutated) {
-        ledgerAfterErrors.push(
-          `Official ledger changed during verification (before=${String(baselineOfficialCount)}, after=${String(afterOfficialCount)})`,
-        );
-      }
+  const ledgerAfterParsed = parseOfficialLedgerSnapshot(ledgerAfterRes);
+  const ledgerAfterErrors = [...ledgerAfterParsed.errors];
+  let ledgerVerified = false;
+  if (ledgerAfterParsed.snapshot !== null) {
+    afterOfficialCount = ledgerAfterParsed.snapshot.officialCount;
+    const afterIds = ledgerAfterParsed.snapshot.sortedOfficialIds;
+    const sameIds =
+      afterIds.length === baselineOfficialIds.length &&
+      afterIds.every((id, i) => id === baselineOfficialIds[i]);
+    ledgerMutated =
+      baselineOfficialCount === null ||
+      afterOfficialCount !== baselineOfficialCount ||
+      !sameIds;
+    ledgerVerified = true;
+    if (ledgerMutated) {
+      ledgerAfterErrors.push(
+        `Official ledger changed during verification (before=${String(baselineOfficialCount)}, after=${String(afterOfficialCount)})`,
+      );
     }
-  }
-  if (ledgerAfterRes.leakedPatterns.length > 0) {
-    ledgerAfterErrors.push(
-      `Secret pattern detected: ${ledgerAfterRes.leakedPatterns.join(', ')}`,
-    );
   }
 
   checks.push({
@@ -1515,6 +1680,7 @@ export async function verifyForecastProductionIntegration(
       officialCountBefore: baselineOfficialCount,
       officialCountAfter: afterOfficialCount,
       mutated: ledgerMutated,
+      ledgerVerified,
     },
   });
 
@@ -1538,7 +1704,7 @@ export async function verifyForecastProductionIntegration(
   const finishedAt = nowFn();
   const durationMs = Math.max(0, Date.now() - startedMs);
   const hasFailures = checks.some((c) => c.status === 'failed');
-  const passed = !hasFailures && secretLeaksDetected === 0;
+  const passed = !hasFailures && secretLeaksDetected === 0 && ledgerVerified;
 
   return Object.freeze({
     suiteVersion: '1.0.0',
@@ -1550,6 +1716,8 @@ export async function verifyForecastProductionIntegration(
     durationMs,
     passed,
     abortedAtPreflight: false,
+    abortedBeforeForecastPosts: false,
+    ledgerVerified,
     expectedModel,
     observedService,
     ledgerBaseline: {
@@ -1570,24 +1738,31 @@ export function formatProductionVerificationReport(
   report: ForecastProductionVerificationReport,
 ): string {
   const ledgerLine =
-    report.ledgerBaseline.mutated === null
-      ? 'not-checked (aborted at preflight before POST probes)'
+    report.ledgerBaseline.mutated === null || !report.ledgerVerified
+      ? 'NOT VERIFIED (ledger baseline or post-check failed; immutability could not be verified)'
       : `${String(report.ledgerBaseline.mutated)} (officialCount ${String(report.ledgerBaseline.officialCountBefore)} -> ${String(report.ledgerBaseline.officialCountAfter)})`;
   const preflightLine = report.abortedAtPreflight
     ? 'ABORTED before POST calls (/v1/health or /v1/forecasts/status failed; zero Gemini calls consumed)'
     : 'PASSED (/v1/health & /v1/forecasts/status ready)';
+  const postGateLine = report.abortedAtPreflight
+    ? 'ABORTED at preflight before POST/DELETE calls'
+    : report.abortedBeforeForecastPosts
+      ? 'ABORTED before POST/DELETE calls (initial ledger snapshot failed/inconsistent; ledger could not be verified)'
+      : 'PASSED (preflight & initial ledger baseline verified)';
 
   const lines: string[] = [
     `THE ORACLE — Production Forecast Integration Verification (v${report.suiteVersion})`,
-    `Target:          ${report.targetBaseUrl}`,
-    `Mocks used:      ${String(report.mocksUsed)}`,
-    `Preflight gate:  ${preflightLine}`,
-    `Expected model:  ${report.expectedModel}`,
-    `Observed model:  ${String(report.observedService.geminiModel)} (status=${String(report.observedService.geminiStatus)}, configured=${String(report.observedService.geminiConfigured)})`,
-    `Pipeline:        ${String(report.observedService.scientificPipelineVersion)} (available=${String(report.observedService.scientificPipelineAvailable)})`,
-    `Ledger mutated:  ${ledgerLine}`,
-    `Secret leaks:    ${report.secretLeaksDetected}`,
-    `Result:          ${report.passed ? 'PASSED' : 'FAILED'} (${report.durationMs} ms)`,
+    `Target:           ${report.targetBaseUrl}`,
+    `Mocks used:       ${String(report.mocksUsed)}`,
+    `Preflight gate:   ${preflightLine}`,
+    `POST/DELETE gate: ${postGateLine}`,
+    `Expected model:   ${report.expectedModel}`,
+    `Observed model:   ${String(report.observedService.geminiModel)} (status=${String(report.observedService.geminiStatus)}, configured=${String(report.observedService.geminiConfigured)})`,
+    `Pipeline:         ${String(report.observedService.scientificPipelineVersion)} (available=${String(report.observedService.scientificPipelineAvailable)})`,
+    `Ledger verified:  ${String(report.ledgerVerified)}`,
+    `Ledger mutated:   ${ledgerLine}`,
+    `Secret leaks:     ${report.secretLeaksDetected}`,
+    `Result:           ${report.passed ? 'PASSED' : 'FAILED'} (${report.durationMs} ms)`,
     '',
     'Checks:',
   ];
