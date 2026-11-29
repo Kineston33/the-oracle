@@ -35,10 +35,17 @@ function resolveSqlAssetPath(relativePath: string): string {
 export const MIGRATION_0001_PATH = resolveSqlAssetPath(
   'migrations/0001_oracle_ledger_v1_10.sql',
 );
+export const MIGRATION_0002_PATH = resolveSqlAssetPath(
+  'migrations/0002_gemini_rate_limiter.sql',
+);
 export const AUDIT_V1_10_PATH = resolveSqlAssetPath('migrations/audit_v1_10.sql');
 
 export function loadMigrationSql(): string {
   return readFileSync(MIGRATION_0001_PATH, 'utf8');
+}
+
+export function loadRateLimiterMigrationSql(): string {
+  return readFileSync(MIGRATION_0002_PATH, 'utf8');
 }
 
 export function loadAuditSql(): string {
@@ -408,6 +415,9 @@ async function applyMigrationStatementsOnClient(
 
   const sql = loadMigrationSql();
   await client.query(sql);
+
+  const rateLimiterSql = loadRateLimiterMigrationSql();
+  await client.query(rateLimiterSql);
 }
 
 /**

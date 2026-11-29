@@ -69,7 +69,7 @@ jobs:
             fi
             echo ""
             echo "**Servicio objetivo fijo:** \`https://the-oracle-wiq1.onrender.com\`"
-            echo "**Modo:** Real HTTP sin mocks, de solo lectura (sin publicaciones oficiales ni secretos en GitHub)"
+            echo "**Modo:** Real HTTP sin mocks, de solo lectura, 2 sondas Gemini espaciadas 16 s (<= 4 RPM, sin publicaciones oficiales ni secretos en GitHub)"
             echo ""
             echo '```text'
             cat "${REPORT_FILE}"

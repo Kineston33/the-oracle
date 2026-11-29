@@ -43,6 +43,7 @@ import {
 export const DEFAULT_EXPECTED_GEMINI_MODEL = DEFAULT_GEMINI_MODEL;
 export const DEFAULT_HEALTH_TIMEOUT_MS = 60_000;
 export const DEFAULT_FORECAST_TIMEOUT_MS = 45_000;
+export const DEFAULT_REMOTE_PROBE_SPACING_MS = 16_000;
 
 const EXPECTED_PROTOCOL_VERSION = '1.10';
 const EXPECTED_RUNTIME_ROLE = 'oracle_app';
@@ -126,6 +127,22 @@ export interface VerifyForecastProductionOptions {
   readonly healthTimeoutMs?: number;
   readonly forecastTimeoutMs?: number;
   readonly includeSecondaryProbe?: boolean;
+  readonly includeNonForecastableProbe?: boolean;
+  /**
+   * Delay in milliseconds between consecutive Gemini-backed `POST /v1/forecasts`
+   * probes so verifier runs stay safely below the 4 RPM global ceiling.
+   * Defaults to `DEFAULT_REMOTE_PROBE_SPACING_MS` (`16,000` ms) on remote HTTPS
+   * targets and `0` ms on loopback / injected mock fetch harnesses.
+   */
+  readonly probeSpacingMs?: number;
+  /**
+   * When `true` (default on live remote HTTPS targets), stops executing
+   * subsequent Gemini-backed probes if an earlier Gemini probe fails with
+   * HTTP 429 `provider_rate_limited`, `provider_auth_error`, or
+   * `provider_model_unavailable` so free-tier quota is not wasted.
+   */
+  readonly stopOnRateLimitOrPermanentFailure?: boolean;
+  readonly sleep?: (ms: number) => Promise<void>;
   readonly fetchImpl?: typeof globalThis.fetch;
   readonly now?: () => string;
 }
@@ -170,6 +187,8 @@ export interface ParsedProductionCliArgs {
   readonly expectedModel: string;
   readonly allowInsecureHttp: boolean;
   readonly includeSecondaryProbe: boolean;
+  readonly includeNonForecastableProbe: boolean;
+  readonly probeSpacingMs: number;
   readonly healthTimeoutMs: number;
   readonly forecastTimeoutMs: number;
 }
@@ -270,6 +289,7 @@ interface HttpCallOutcome {
   readonly networkError: string | null;
   readonly durationMs: number;
   readonly leakedPatterns: readonly string[];
+  readonly retryAfterHeader: string | null;
 }
 
 interface ClassifiedProbeFailure {
@@ -278,6 +298,7 @@ interface ClassifiedProbeFailure {
   readonly retryable: boolean | null;
   readonly outcomeKind: string | null;
   readonly error: string | null;
+  readonly retryAfterSeconds: number | null;
   readonly message: string;
 }
 
@@ -291,6 +312,7 @@ function classifyHttpProbeFailure(
       retryable: true,
       outcomeKind: null,
       error: null,
+      retryAfterSeconds: null,
       message: outcome.networkError,
     };
   }
@@ -304,6 +326,21 @@ function classifyHttpProbeFailure(
   const safeMessage = redactProviderSecrets(
     String(bodyObj?.message ?? outcome.parseError ?? 'unknown'),
   );
+  let retryAfterSeconds: number | null = null;
+  if (outcome.status === 429 || error === 'provider_rate_limited') {
+    const headerSec = outcome.retryAfterHeader
+      ? Number(outcome.retryAfterHeader.trim())
+      : NaN;
+    if (Number.isFinite(headerSec) && headerSec > 0) {
+      retryAfterSeconds = Math.ceil(headerSec);
+    } else if (
+      typeof bodyObj?.retryAfterMs === 'number' &&
+      Number.isFinite(bodyObj.retryAfterMs) &&
+      bodyObj.retryAfterMs > 0
+    ) {
+      retryAfterSeconds = Math.max(1, Math.ceil(bodyObj.retryAfterMs / 1_000));
+    }
+  }
 
   if (outcomeKind === 'provider-unavailable') {
     return {
@@ -312,6 +349,7 @@ function classifyHttpProbeFailure(
       retryable: false,
       outcomeKind,
       error,
+      retryAfterSeconds: null,
       message: safeMessage,
     };
   }
@@ -336,6 +374,7 @@ function classifyHttpProbeFailure(
         retryable: false,
         outcomeKind,
         error,
+        retryAfterSeconds: null,
         message: safeMessage,
       };
     }
@@ -347,6 +386,7 @@ function classifyHttpProbeFailure(
         retryable: retryable ?? true,
         outcomeKind,
         error,
+        retryAfterSeconds,
         message: safeMessage,
       };
     }
@@ -357,6 +397,7 @@ function classifyHttpProbeFailure(
       retryable,
       outcomeKind,
       error,
+      retryAfterSeconds,
       message: safeMessage,
     };
   }
@@ -368,6 +409,7 @@ function classifyHttpProbeFailure(
       retryable: false,
       outcomeKind,
       error,
+      retryAfterSeconds: null,
       message: safeMessage,
     };
   }
@@ -378,6 +420,7 @@ function classifyHttpProbeFailure(
     retryable,
     outcomeKind,
     error,
+    retryAfterSeconds,
     message: safeMessage,
   };
 }
@@ -459,6 +502,7 @@ async function performHttpJsonRequest(
       networkError: null,
       durationMs,
       leakedPatterns,
+      retryAfterHeader: response.headers.get('retry-after'),
     };
   } catch (err) {
     const durationMs = Date.now() - start;
@@ -472,6 +516,7 @@ async function performHttpJsonRequest(
       networkError: redactProviderSecrets(rawErr),
       durationMs,
       leakedPatterns: [],
+      retryAfterHeader: null,
     };
   }
 }
@@ -973,12 +1018,30 @@ export async function verifyForecastProductionIntegration(
   const allowSkippedRemoteHarvest = options.allowSkippedRemoteHarvest === true;
   const healthTimeoutMs = options.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
   const forecastTimeoutMs = options.forecastTimeoutMs ?? DEFAULT_FORECAST_TIMEOUT_MS;
-  const includeSecondaryProbe = options.includeSecondaryProbe !== false;
 
   const targetBaseUrl = validateVerificationTargetUrl(
     options.baseUrl,
     options.allowInsecureHttp === true,
   );
+  const targetHostname = new URL(targetBaseUrl).hostname;
+  const isRemoteLiveTarget =
+    !isLoopbackHost(targetHostname) && options.fetchImpl === undefined;
+  const includeSecondaryProbe = options.includeSecondaryProbe !== false;
+  const includeNonForecastableProbe =
+    options.includeNonForecastableProbe !== false;
+  const probeSpacingMs = Math.max(
+    0,
+    options.probeSpacingMs ??
+      (isRemoteLiveTarget ? DEFAULT_REMOTE_PROBE_SPACING_MS : 0),
+  );
+  const stopOnRateLimitOrPermanentFailure =
+    options.stopOnRateLimitOrPermanentFailure ?? isRemoteLiveTarget;
+  const sleepFn =
+    options.sleep ??
+    ((ms: number) =>
+      ms <= 0
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
   const checks: ProductionForecastCheckResult[] = [];
   let secretLeaksDetected = 0;
@@ -1505,6 +1568,29 @@ export async function verifyForecastProductionIntegration(
   // ---------------------------------------------------------------------------
   // 5. Real Full-Flow End-to-End Test (Gemini -> Canonical -> Pipeline)
   // ---------------------------------------------------------------------------
+  let geminiProbeExecuted = false;
+  let earlyGeminiAbortReason: string | null = null;
+  const checkEarlyAbortCondition = (outcome: HttpCallOutcome): string | null => {
+    if (!stopOnRateLimitOrPermanentFailure) return null;
+    const bodyObj = isPlainObject(outcome.json) ? outcome.json : null;
+    const errorCode =
+      typeof bodyObj?.error === 'string' ? bodyObj.error : null;
+    if (
+      outcome.status === 429 ||
+      errorCode === 'provider_rate_limited' ||
+      errorCode === 'provider_auth_error' ||
+      errorCode === 'provider_model_unavailable'
+    ) {
+      return `${errorCode ?? `HTTP ${String(outcome.status)}`} (status=${String(outcome.status)})`;
+    }
+    return null;
+  };
+  const spaceBeforeNextGeminiProbe = async (): Promise<void> => {
+    if (geminiProbeExecuted && probeSpacingMs > 0) {
+      await sleepFn(probeSpacingMs);
+    }
+  };
+
   const primaryRes = await performHttpJsonRequest(
     fetchImpl,
     `${targetBaseUrl}/v1/forecasts`,
@@ -1521,6 +1607,8 @@ export async function verifyForecastProductionIntegration(
     forecastTimeoutMs,
   );
   recordOutcomeLeaks(primaryRes);
+  geminiProbeExecuted = true;
+  earlyGeminiAbortReason = checkEarlyAbortCondition(primaryRes);
 
   const primaryErrors: string[] = [];
   let primaryOutcomeKind: string | null = null;
@@ -1534,6 +1622,9 @@ export async function verifyForecastProductionIntegration(
       retryable: classified.retryable,
       outcomeKind: classified.outcomeKind,
       error: classified.error,
+      ...(classified.retryAfterSeconds !== null
+        ? { retryAfterSeconds: classified.retryAfterSeconds }
+        : {}),
     };
     if (primaryRes.networkError) {
       primaryErrors.push(
@@ -1541,7 +1632,7 @@ export async function verifyForecastProductionIntegration(
       );
     } else {
       primaryErrors.push(
-        `[${classified.label}] Expected HTTP 200, received ${String(primaryRes.status)} (outcomeKind=${String(classified.outcomeKind)}, error=${String(classified.error ?? 'none')}, retryable=${String(classified.retryable)}, message=${classified.message})`,
+        `[${classified.label}] Expected HTTP 200, received ${String(primaryRes.status)} (outcomeKind=${String(classified.outcomeKind)}, error=${String(classified.error ?? 'none')}, retryable=${String(classified.retryable)}${classified.retryAfterSeconds !== null ? `, retryAfterSeconds=${classified.retryAfterSeconds}` : ''}, message=${classified.message})`,
       );
     }
   } else {
@@ -1583,7 +1674,30 @@ export async function verifyForecastProductionIntegration(
   // ---------------------------------------------------------------------------
   // 6. Optional Secondary Real Full-Flow Test (Non-quantitative proposition)
   // ---------------------------------------------------------------------------
-  if (includeSecondaryProbe) {
+  if (!includeSecondaryProbe) {
+    checks.push({
+      id: 'real-gemini-to-pipeline-non-quantitative',
+      name: 'Real Gemini -> canonical identity -> scientific pipeline (non-quantitative question)',
+      status: 'skipped',
+      httpStatus: null,
+      durationMs: 0,
+      outcomeKind: null,
+      summary: 'Skipped (--no-secondary-probe / quota-safe default)',
+      details: { quotaSafeDefault: true },
+    });
+  } else if (earlyGeminiAbortReason !== null) {
+    checks.push({
+      id: 'real-gemini-to-pipeline-non-quantitative',
+      name: 'Real Gemini -> canonical identity -> scientific pipeline (non-quantitative question)',
+      status: 'skipped',
+      httpStatus: null,
+      durationMs: 0,
+      outcomeKind: null,
+      summary: `Skipped remaining Gemini probes to preserve free-tier quota after ${earlyGeminiAbortReason}`,
+      details: { abortedEarlyForQuota: true, reason: earlyGeminiAbortReason },
+    });
+  } else {
+    await spaceBeforeNextGeminiProbe();
     const secRes = await performHttpJsonRequest(
       fetchImpl,
       `${targetBaseUrl}/v1/forecasts`,
@@ -1600,6 +1714,8 @@ export async function verifyForecastProductionIntegration(
       forecastTimeoutMs,
     );
     recordOutcomeLeaks(secRes);
+    geminiProbeExecuted = true;
+    earlyGeminiAbortReason ??= checkEarlyAbortCondition(secRes);
 
     const secErrors: string[] = [];
     let secOutcomeKind: string | null = null;
@@ -1613,6 +1729,9 @@ export async function verifyForecastProductionIntegration(
         retryable: classified.retryable,
         outcomeKind: classified.outcomeKind,
         error: classified.error,
+        ...(classified.retryAfterSeconds !== null
+          ? { retryAfterSeconds: classified.retryAfterSeconds }
+          : {}),
       };
       if (secRes.networkError) {
         secErrors.push(
@@ -1620,7 +1739,7 @@ export async function verifyForecastProductionIntegration(
         );
       } else {
         secErrors.push(
-          `[${classified.label}] Expected HTTP 200, received ${String(secRes.status)} (outcomeKind=${String(classified.outcomeKind)}, error=${String(classified.error ?? 'none')}, retryable=${String(classified.retryable)}, message=${classified.message})`,
+          `[${classified.label}] Expected HTTP 200, received ${String(secRes.status)} (outcomeKind=${String(classified.outcomeKind)}, error=${String(classified.error ?? 'none')}, retryable=${String(classified.retryable)}${classified.retryAfterSeconds !== null ? `, retryAfterSeconds=${classified.retryAfterSeconds}` : ''}, message=${classified.message})`,
         );
       }
     } else {
@@ -1658,253 +1777,297 @@ export async function verifyForecastProductionIntegration(
           : secErrors.join('; '),
       details: secDetails,
     });
-  } else {
-    checks.push({
-      id: 'real-gemini-to-pipeline-non-quantitative',
-      name: 'Real Gemini -> canonical identity -> scientific pipeline (non-quantitative question)',
-      status: 'skipped',
-      httpStatus: null,
-      durationMs: 0,
-      outcomeKind: null,
-      summary: 'Skipped (--no-secondary-probe specified)',
-      details: {},
-    });
   }
 
   // ---------------------------------------------------------------------------
   // 7. Ambiguous / Incomplete Future Question -> Fail-Closed Abstention
   // ---------------------------------------------------------------------------
-  const ambigRes = await performHttpJsonRequest(
-    fetchImpl,
-    `${targetBaseUrl}/v1/forecasts`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({
-        question: PRODUCTION_VERIFICATION_PROBES.ambiguousIncompleteQuestion,
-      }),
-    },
-    forecastTimeoutMs,
-  );
-  recordOutcomeLeaks(ambigRes);
-
-  const ambigErrors: string[] = [];
-  let ambigOutcomeKind: string | null = null;
-  let ambigDetails: Record<string, unknown> = {};
-
-  if (ambigRes.networkError || !isPlainObject(ambigRes.json)) {
-    const classified = classifyHttpProbeFailure(ambigRes);
-    ambigOutcomeKind = classified.outcomeKind;
-    ambigDetails = {
-      failureCategory: classified.category,
-      retryable: classified.retryable,
-      outcomeKind: classified.outcomeKind,
-      error: classified.error,
-    };
-    ambigErrors.push(
-      ambigRes.networkError
-        ? `[${classified.label}] Network error: ${classified.message}`
-        : `[${classified.label}] Invalid JSON response (status=${String(ambigRes.status)})`,
-    );
+  if (earlyGeminiAbortReason !== null) {
+    checks.push({
+      id: 'real-gemini-incomplete-abstention',
+      name: 'Real Gemini incomplete/ambiguous question fail-closed abstention check',
+      status: 'skipped',
+      httpStatus: null,
+      durationMs: 0,
+      outcomeKind: null,
+      summary: `Skipped remaining Gemini probes to preserve free-tier quota after ${earlyGeminiAbortReason}`,
+      details: { abortedEarlyForQuota: true, reason: earlyGeminiAbortReason },
+    });
   } else {
-    const body = ambigRes.json;
-    ambigOutcomeKind =
-      typeof body.outcomeKind === 'string' ? body.outcomeKind : null;
+    await spaceBeforeNextGeminiProbe();
+    const ambigRes = await performHttpJsonRequest(
+      fetchImpl,
+      `${targetBaseUrl}/v1/forecasts`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          question: PRODUCTION_VERIFICATION_PROBES.ambiguousIncompleteQuestion,
+        }),
+      },
+      forecastTimeoutMs,
+    );
+    recordOutcomeLeaks(ambigRes);
+    geminiProbeExecuted = true;
+    earlyGeminiAbortReason ??= checkEarlyAbortCondition(ambigRes);
 
-    if (
-      ambigOutcomeKind === 'provider-failure' ||
-      ambigOutcomeKind === 'provider-unavailable' ||
-      ambigOutcomeKind === 'pipeline-failure' ||
-      (ambigRes.status !== 200 && ambigRes.status !== 400)
-    ) {
+    const ambigErrors: string[] = [];
+    let ambigOutcomeKind: string | null = null;
+    let ambigDetails: Record<string, unknown> = {};
+
+    if (ambigRes.networkError || !isPlainObject(ambigRes.json)) {
       const classified = classifyHttpProbeFailure(ambigRes);
+      ambigOutcomeKind = classified.outcomeKind;
+      ambigDetails = {
+        failureCategory: classified.category,
+        retryable: classified.retryable,
+        outcomeKind: classified.outcomeKind,
+        error: classified.error,
+        ...(classified.retryAfterSeconds !== null
+          ? { retryAfterSeconds: classified.retryAfterSeconds }
+          : {}),
+      };
       ambigErrors.push(
-        `[${classified.label}] Expected 200/400, received HTTP ${String(ambigRes.status)} (outcomeKind=${String(classified.outcomeKind)}, error=${String(classified.error ?? 'none')}, retryable=${String(classified.retryable)}, message=${classified.message})`,
+        ambigRes.networkError
+          ? `[${classified.label}] Network error: ${classified.message}`
+          : `[${classified.label}] Invalid JSON response (status=${String(ambigRes.status)})`,
       );
-      ambigDetails = {
-        failureCategory: classified.category,
-        retryable: classified.retryable,
-        outcomeKind: ambigOutcomeKind,
-        error: classified.error,
-        pipelineInvoked: body.pipelineInvoked ?? null,
-      };
     } else {
-      const aiCheck = validateAiInterpretationBlock(body.aiInterpretation, expectedModel);
-      ambigErrors.push(...aiCheck.errors);
+      const body = ambigRes.json;
+      ambigOutcomeKind =
+        typeof body.outcomeKind === 'string' ? body.outcomeKind : null;
 
-      if (ambigRes.status === 200) {
-        if (ambigOutcomeKind !== 'honest-abstention') {
-          ambigErrors.push(
-            `Expected outcomeKind === 'honest-abstention' for underspecified question, got ${String(ambigOutcomeKind)}`,
-          );
+      if (
+        ambigOutcomeKind === 'provider-failure' ||
+        ambigOutcomeKind === 'provider-unavailable' ||
+        ambigOutcomeKind === 'pipeline-failure' ||
+        (ambigRes.status !== 200 && ambigRes.status !== 400)
+      ) {
+        const classified = classifyHttpProbeFailure(ambigRes);
+        ambigErrors.push(
+          `[${classified.label}] Expected 200/400, received HTTP ${String(ambigRes.status)} (outcomeKind=${String(classified.outcomeKind)}, error=${String(classified.error ?? 'none')}, retryable=${String(classified.retryable)}${classified.retryAfterSeconds !== null ? `, retryAfterSeconds=${classified.retryAfterSeconds}` : ''}, message=${classified.message})`,
+        );
+        ambigDetails = {
+          failureCategory: classified.category,
+          retryable: classified.retryable,
+          outcomeKind: ambigOutcomeKind,
+          error: classified.error,
+          pipelineInvoked: body.pipelineInvoked ?? null,
+          ...(classified.retryAfterSeconds !== null
+            ? { retryAfterSeconds: classified.retryAfterSeconds }
+            : {}),
+        };
+      } else {
+        const aiCheck = validateAiInterpretationBlock(body.aiInterpretation, expectedModel);
+        ambigErrors.push(...aiCheck.errors);
+
+        if (ambigRes.status === 200) {
+          if (ambigOutcomeKind !== 'honest-abstention') {
+            ambigErrors.push(
+              `Expected outcomeKind === 'honest-abstention' for underspecified question, got ${String(ambigOutcomeKind)}`,
+            );
+          }
+          if (body.isEmpiricalForecast !== false) {
+            ambigErrors.push('Underspecified question must have isEmpiricalForecast === false');
+          }
+          if (body.probabilityDistribution !== null) {
+            ambigErrors.push('Underspecified question must have probabilityDistribution === null');
+          }
+        } else if (ambigRes.status === 400) {
+          if (
+            ambigOutcomeKind !== 'invalid-question' ||
+            body.error !== 'not_a_forecasting_question'
+          ) {
+            ambigErrors.push(
+              `Expected invalid-question / not_a_forecasting_question on 400, got ${String(ambigOutcomeKind)} / ${String(body.error)}`,
+            );
+          }
         }
-        if (body.isEmpiricalForecast !== false) {
-          ambigErrors.push('Underspecified question must have isEmpiricalForecast === false');
-        }
-        if (body.probabilityDistribution !== null) {
-          ambigErrors.push('Underspecified question must have probabilityDistribution === null');
-        }
-      } else if (ambigRes.status === 400) {
-        if (
-          ambigOutcomeKind !== 'invalid-question' ||
-          body.error !== 'not_a_forecasting_question'
-        ) {
-          ambigErrors.push(
-            `Expected invalid-question / not_a_forecasting_question on 400, got ${String(ambigOutcomeKind)} / ${String(body.error)}`,
-          );
-        }
+
+        ambigDetails = {
+          outcomeKind: ambigOutcomeKind,
+          pipelineInvoked: body.pipelineInvoked ?? null,
+          missingComponents: body.missingComponents ?? null,
+          aiInterpretation: aiCheck.summary,
+          ...(ambigErrors.length > 0
+            ? { failureCategory: 'contract-violation' as ProductionProbeFailureCategory }
+            : {}),
+        };
       }
-
-      ambigDetails = {
-        outcomeKind: ambigOutcomeKind,
-        pipelineInvoked: body.pipelineInvoked ?? null,
-        missingComponents: body.missingComponents ?? null,
-        aiInterpretation: aiCheck.summary,
-        ...(ambigErrors.length > 0
-          ? { failureCategory: 'contract-violation' as ProductionProbeFailureCategory }
-          : {}),
-      };
     }
-  }
-  if (ambigRes.leakedPatterns.length > 0) {
-    ambigErrors.push(
-      `Secret pattern detected: ${ambigRes.leakedPatterns.join(', ')}`,
-    );
-  }
+    if (ambigRes.leakedPatterns.length > 0) {
+      ambigErrors.push(
+        `Secret pattern detected: ${ambigRes.leakedPatterns.join(', ')}`,
+      );
+    }
 
-  checks.push({
-    id: 'real-gemini-incomplete-abstention',
-    name: 'Real Gemini incomplete/ambiguous question fail-closed abstention check',
-    status: ambigErrors.length === 0 ? 'passed' : 'failed',
-    httpStatus: ambigRes.status,
-    durationMs: ambigRes.durationMs,
-    outcomeKind: ambigOutcomeKind,
-    summary:
-      ambigErrors.length === 0
-        ? `Incomplete question handled cleanly without fabrication (outcomeKind=${String(ambigOutcomeKind)})`
-        : ambigErrors.join('; '),
-    details: ambigDetails,
-  });
+    checks.push({
+      id: 'real-gemini-incomplete-abstention',
+      name: 'Real Gemini incomplete/ambiguous question fail-closed abstention check',
+      status: ambigErrors.length === 0 ? 'passed' : 'failed',
+      httpStatus: ambigRes.status,
+      durationMs: ambigRes.durationMs,
+      outcomeKind: ambigOutcomeKind,
+      summary:
+        ambigErrors.length === 0
+          ? `Incomplete question handled cleanly without fabrication (outcomeKind=${String(ambigOutcomeKind)})`
+          : ambigErrors.join('; '),
+      details: ambigDetails,
+    });
+  }
 
   // ---------------------------------------------------------------------------
-  // 8. Non-Forecastable Gibberish Input via Real Gemini
+  // 8. Optional Non-Forecastable Gibberish Input via Real Gemini
   // ---------------------------------------------------------------------------
-  const gibRes = await performHttpJsonRequest(
-    fetchImpl,
-    `${targetBaseUrl}/v1/forecasts`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({
-        question: PRODUCTION_VERIFICATION_PROBES.nonForecastableGibberishQuestion,
-      }),
-    },
-    forecastTimeoutMs,
-  );
-  recordOutcomeLeaks(gibRes);
-
-  const gibErrors: string[] = [];
-  let gibOutcomeKind: string | null = null;
-  let gibDetails: Record<string, unknown> = {};
-
-  if (gibRes.networkError || !isPlainObject(gibRes.json)) {
-    const classified = classifyHttpProbeFailure(gibRes);
-    gibOutcomeKind = classified.outcomeKind;
-    gibDetails = {
-      failureCategory: classified.category,
-      retryable: classified.retryable,
-      outcomeKind: classified.outcomeKind,
-      error: classified.error,
-    };
-    gibErrors.push(
-      gibRes.networkError
-        ? `[${classified.label}] Network error: ${classified.message}`
-        : `[${classified.label}] Invalid JSON response (status=${String(gibRes.status)})`,
-    );
+  if (!includeNonForecastableProbe) {
+    checks.push({
+      id: 'real-gemini-non-forecastable-rejection',
+      name: 'Real Gemini non-forecastable input fail-closed rejection check',
+      status: 'skipped',
+      httpStatus: null,
+      durationMs: 0,
+      outcomeKind: null,
+      summary: 'Skipped (--no-non-forecastable-probe / quota-safe default)',
+      details: { quotaSafeDefault: true },
+    });
+  } else if (earlyGeminiAbortReason !== null) {
+    checks.push({
+      id: 'real-gemini-non-forecastable-rejection',
+      name: 'Real Gemini non-forecastable input fail-closed rejection check',
+      status: 'skipped',
+      httpStatus: null,
+      durationMs: 0,
+      outcomeKind: null,
+      summary: `Skipped remaining Gemini probes to preserve free-tier quota after ${earlyGeminiAbortReason}`,
+      details: { abortedEarlyForQuota: true, reason: earlyGeminiAbortReason },
+    });
   } else {
-    const body = gibRes.json;
-    gibOutcomeKind =
-      typeof body.outcomeKind === 'string' ? body.outcomeKind : null;
+    await spaceBeforeNextGeminiProbe();
+    const gibRes = await performHttpJsonRequest(
+      fetchImpl,
+      `${targetBaseUrl}/v1/forecasts`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          question: PRODUCTION_VERIFICATION_PROBES.nonForecastableGibberishQuestion,
+        }),
+      },
+      forecastTimeoutMs,
+    );
+    recordOutcomeLeaks(gibRes);
+    geminiProbeExecuted = true;
+    earlyGeminiAbortReason ??= checkEarlyAbortCondition(gibRes);
 
-    if (
-      gibOutcomeKind === 'provider-failure' ||
-      gibOutcomeKind === 'provider-unavailable' ||
-      gibOutcomeKind === 'pipeline-failure' ||
-      (gibRes.status !== 200 && gibRes.status !== 400)
-    ) {
+    const gibErrors: string[] = [];
+    let gibOutcomeKind: string | null = null;
+    let gibDetails: Record<string, unknown> = {};
+
+    if (gibRes.networkError || !isPlainObject(gibRes.json)) {
       const classified = classifyHttpProbeFailure(gibRes);
-      gibErrors.push(
-        `[${classified.label}] Expected 200/400, received HTTP ${String(gibRes.status)} (outcomeKind=${String(classified.outcomeKind)}, error=${String(classified.error ?? 'none')}, retryable=${String(classified.retryable)}, message=${classified.message})`,
-      );
+      gibOutcomeKind = classified.outcomeKind;
       gibDetails = {
         failureCategory: classified.category,
         retryable: classified.retryable,
-        outcomeKind: gibOutcomeKind,
+        outcomeKind: classified.outcomeKind,
         error: classified.error,
-        pipelineInvoked: body.pipelineInvoked ?? null,
-      };
-    } else {
-      const aiCheck = validateAiInterpretationBlock(body.aiInterpretation, expectedModel);
-      gibErrors.push(...aiCheck.errors);
-
-      if (gibRes.status === 400) {
-        if (
-          gibOutcomeKind !== 'invalid-question' ||
-          body.error !== 'not_a_forecasting_question' ||
-          body.pipelineInvoked !== false
-        ) {
-          gibErrors.push(
-            `Expected 400 invalid-question / not_a_forecasting_question / pipelineInvoked=false`,
-          );
-        }
-      } else if (gibRes.status === 200) {
-        if (
-          gibOutcomeKind !== 'honest-abstention' ||
-          body.isEmpiricalForecast !== false ||
-          body.probabilityDistribution !== null
-        ) {
-          gibErrors.push(
-            `Expected honest-abstention with null probabilityDistribution on 200, got ${String(gibOutcomeKind)}`,
-          );
-        }
-      }
-
-      gibDetails = {
-        outcomeKind: gibOutcomeKind,
-        error: body.error ?? null,
-        pipelineInvoked: body.pipelineInvoked ?? null,
-        aiInterpretation: aiCheck.summary,
-        ...(gibErrors.length > 0
-          ? { failureCategory: 'contract-violation' as ProductionProbeFailureCategory }
+        ...(classified.retryAfterSeconds !== null
+          ? { retryAfterSeconds: classified.retryAfterSeconds }
           : {}),
       };
-    }
-  }
-  if (gibRes.leakedPatterns.length > 0) {
-    gibErrors.push(
-      `Secret pattern detected: ${gibRes.leakedPatterns.join(', ')}`,
-    );
-  }
+      gibErrors.push(
+        gibRes.networkError
+          ? `[${classified.label}] Network error: ${classified.message}`
+          : `[${classified.label}] Invalid JSON response (status=${String(gibRes.status)})`,
+      );
+    } else {
+      const body = gibRes.json;
+      gibOutcomeKind =
+        typeof body.outcomeKind === 'string' ? body.outcomeKind : null;
 
-  checks.push({
-    id: 'real-gemini-non-forecastable-rejection',
-    name: 'Real Gemini non-forecastable input fail-closed rejection check',
-    status: gibErrors.length === 0 ? 'passed' : 'failed',
-    httpStatus: gibRes.status,
-    durationMs: gibRes.durationMs,
-    outcomeKind: gibOutcomeKind,
-    summary:
-      gibErrors.length === 0
-        ? `Non-forecastable input handled safely (status=${String(gibRes.status)}, outcomeKind=${String(gibOutcomeKind)})`
-        : gibErrors.join('; '),
-    details: gibDetails,
-  });
+      if (
+        gibOutcomeKind === 'provider-failure' ||
+        gibOutcomeKind === 'provider-unavailable' ||
+        gibOutcomeKind === 'pipeline-failure' ||
+        (gibRes.status !== 200 && gibRes.status !== 400)
+      ) {
+        const classified = classifyHttpProbeFailure(gibRes);
+        gibErrors.push(
+          `[${classified.label}] Expected 200/400, received HTTP ${String(gibRes.status)} (outcomeKind=${String(classified.outcomeKind)}, error=${String(classified.error ?? 'none')}, retryable=${String(classified.retryable)}${classified.retryAfterSeconds !== null ? `, retryAfterSeconds=${classified.retryAfterSeconds}` : ''}, message=${classified.message})`,
+        );
+        gibDetails = {
+          failureCategory: classified.category,
+          retryable: classified.retryable,
+          outcomeKind: gibOutcomeKind,
+          error: classified.error,
+          pipelineInvoked: body.pipelineInvoked ?? null,
+          ...(classified.retryAfterSeconds !== null
+            ? { retryAfterSeconds: classified.retryAfterSeconds }
+            : {}),
+        };
+      } else {
+        const aiCheck = validateAiInterpretationBlock(body.aiInterpretation, expectedModel);
+        gibErrors.push(...aiCheck.errors);
+
+        if (gibRes.status === 400) {
+          if (
+            gibOutcomeKind !== 'invalid-question' ||
+            body.error !== 'not_a_forecasting_question' ||
+            body.pipelineInvoked !== false
+          ) {
+            gibErrors.push(
+              `Expected 400 invalid-question / not_a_forecasting_question / pipelineInvoked=false`,
+            );
+          }
+        } else if (gibRes.status === 200) {
+          if (
+            gibOutcomeKind !== 'honest-abstention' ||
+            body.isEmpiricalForecast !== false ||
+            body.probabilityDistribution !== null
+          ) {
+            gibErrors.push(
+              `Expected honest-abstention with null probabilityDistribution on 200, got ${String(gibOutcomeKind)}`,
+            );
+          }
+        }
+
+        gibDetails = {
+          outcomeKind: gibOutcomeKind,
+          error: body.error ?? null,
+          pipelineInvoked: body.pipelineInvoked ?? null,
+          aiInterpretation: aiCheck.summary,
+          ...(gibErrors.length > 0
+            ? { failureCategory: 'contract-violation' as ProductionProbeFailureCategory }
+            : {}),
+        };
+      }
+    }
+    if (gibRes.leakedPatterns.length > 0) {
+      gibErrors.push(
+        `Secret pattern detected: ${gibRes.leakedPatterns.join(', ')}`,
+      );
+    }
+
+    checks.push({
+      id: 'real-gemini-non-forecastable-rejection',
+      name: 'Real Gemini non-forecastable input fail-closed rejection check',
+      status: gibErrors.length === 0 ? 'passed' : 'failed',
+      httpStatus: gibRes.status,
+      durationMs: gibRes.durationMs,
+      outcomeKind: gibOutcomeKind,
+      summary:
+        gibErrors.length === 0
+          ? `Non-forecastable input handled safely (status=${String(gibRes.status)}, outcomeKind=${String(gibOutcomeKind)})`
+          : gibErrors.join('; '),
+      details: gibDetails,
+    });
+  }
 
   // ---------------------------------------------------------------------------
   // 9. Post-Run Official Ledger Immutability Check
@@ -2082,7 +2245,9 @@ export function parseProductionVerificationCliArgs(
   let expectedModel =
     (env.GEMINI_MODEL ?? '').trim() || DEFAULT_EXPECTED_GEMINI_MODEL;
   let allowInsecureHttp = false;
-  let includeSecondaryProbe = true;
+  let includeSecondaryProbe = false;
+  let includeNonForecastableProbe = false;
+  let probeSpacingMs = DEFAULT_REMOTE_PROBE_SPACING_MS;
   let healthTimeoutMs = DEFAULT_HEALTH_TIMEOUT_MS;
   let forecastTimeoutMs = DEFAULT_FORECAST_TIMEOUT_MS;
 
@@ -2094,8 +2259,23 @@ export function parseProductionVerificationCliArgs(
       json = true;
     } else if (arg === '--allow-insecure-http') {
       allowInsecureHttp = true;
+    } else if (arg === '--include-extended-probes') {
+      includeSecondaryProbe = true;
+      includeNonForecastableProbe = true;
+    } else if (arg === '--secondary-probe') {
+      includeSecondaryProbe = true;
     } else if (arg === '--no-secondary-probe') {
       includeSecondaryProbe = false;
+    } else if (arg === '--non-forecastable-probe') {
+      includeNonForecastableProbe = true;
+    } else if (arg === '--no-non-forecastable-probe') {
+      includeNonForecastableProbe = false;
+    } else if (arg === '--probe-spacing-ms') {
+      const val = Number(argv[++i]);
+      if (!Number.isFinite(val) || val < 0 || val > 60_000) {
+        throw new Error('--probe-spacing-ms must be between 0 and 60000.');
+      }
+      probeSpacingMs = Math.trunc(val);
     } else if (arg === '--url' || arg === '--base-url') {
       const val = argv[++i];
       if (!val) {
@@ -2136,6 +2316,8 @@ export function parseProductionVerificationCliArgs(
     expectedModel,
     allowInsecureHttp,
     includeSecondaryProbe,
+    includeNonForecastableProbe,
+    probeSpacingMs,
     healthTimeoutMs,
     forecastTimeoutMs,
   };
@@ -2168,14 +2350,19 @@ export async function runForecastProductionVerificationCli(
         'Usage: npm run verify:forecast:prod -- --url https://<render-service-url> [options]',
         '',
         'Options:',
-        '  --url <url>                 Live THE ORACLE base URL (or env ORACLE_BASE_URL / RENDER_SERVICE_URL)',
-        `  --expect-model <model>      Expected Gemini model (default: ${DEFAULT_EXPECTED_GEMINI_MODEL})`,
-        '  --health-timeout-ms <ms>    Health/status timeout ms (default: 60000, accommodates Render cold start)',
-        '  --forecast-timeout-ms <ms>  POST /v1/forecasts timeout ms (default: 45000)',
-        '  --no-secondary-probe        Run only the primary quantitative E2E probe',
-        '  --allow-insecure-http       Allow http:// on non-localhost targets (unsafe; explicit opt-in)',
-        '  --json                      Print structured JSON verification report',
-        '  --help, -h                  Show this help text',
+        '  --url <url>                  Live THE ORACLE base URL (or env ORACLE_BASE_URL / RENDER_SERVICE_URL)',
+        `  --expect-model <model>       Expected Gemini model (default: ${DEFAULT_EXPECTED_GEMINI_MODEL})`,
+        '  --health-timeout-ms <ms>     Health/status timeout ms (default: 60000, accommodates Render cold start)',
+        '  --forecast-timeout-ms <ms>   POST /v1/forecasts timeout ms (default: 45000)',
+        `  --probe-spacing-ms <ms>      Spacing ms between Gemini probes (default: ${DEFAULT_REMOTE_PROBE_SPACING_MS})`,
+        '  --include-extended-probes    Run all 4 Gemini probes instead of the quota-safe 2-probe default',
+        '  --secondary-probe            Include optional non-quantitative Gemini E2E probe',
+        '  --no-secondary-probe         Skip optional non-quantitative Gemini E2E probe',
+        '  --non-forecastable-probe     Include optional non-forecastable gibberish Gemini probe',
+        '  --no-non-forecastable-probe  Skip optional non-forecastable gibberish Gemini probe',
+        '  --allow-insecure-http        Allow http:// on non-localhost targets (unsafe; explicit opt-in)',
+        '  --json                       Print structured JSON verification report',
+        '  --help, -h                   Show this help text',
       ].join('\n'),
     );
     return 0;
@@ -2194,6 +2381,9 @@ export async function runForecastProductionVerificationCli(
       expectedModel: parsed.expectedModel,
       allowInsecureHttp: parsed.allowInsecureHttp,
       includeSecondaryProbe: parsed.includeSecondaryProbe,
+      includeNonForecastableProbe: parsed.includeNonForecastableProbe,
+      probeSpacingMs: parsed.probeSpacingMs,
+      stopOnRateLimitOrPermanentFailure: true,
       healthTimeoutMs: parsed.healthTimeoutMs,
       forecastTimeoutMs: parsed.forecastTimeoutMs,
     });

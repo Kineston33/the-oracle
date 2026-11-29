@@ -15,6 +15,7 @@ import {
   createGeminiQuestionInterpreterFromEnv,
   redactProviderSecrets,
 } from './gemini-provider.ts';
+import { createPostgresGeminiRateLimiterFromEnv } from './gemini-rate-limiter.ts';
 import { PostgresPublicationRegistry } from './postgres-registry.ts';
 import type { QuestionInterpreterProvider } from './question-interpreter.ts';
 
@@ -33,6 +34,7 @@ export {
 export {
   AUDIT_V1_10_PATH,
   MIGRATION_0001_PATH,
+  MIGRATION_0002_PATH,
   MigrationTargetSecurityError,
   PRODUCTION_CONFIRMATION_PHRASE,
   PRODUCTION_MIGRATION_ROLE,
@@ -43,6 +45,7 @@ export {
   isMigrateMainModule,
   loadAuditSql,
   loadMigrationSql,
+  loadRateLimiterMigrationSql,
   loadRepoNeonContext,
   parseMigrationCliArgs,
   probeDatabaseIdentity,
@@ -244,6 +247,34 @@ export {
   type GeminiThinkingLevelSetting,
 } from './gemini-provider.ts';
 export {
+  DEFAULT_GEMINI_COOLDOWN_FALLBACK_MS,
+  DEFAULT_GEMINI_MAX_RPM,
+  DEFAULT_GEMINI_MIN_INTERVAL_MS,
+  DEFAULT_GEMINI_RATE_LIMIT_BUCKET,
+  DEFAULT_GEMINI_RATE_LIMIT_WINDOW_MS,
+  InMemoryGeminiRateLimiter,
+  MAX_GEMINI_COOLDOWN_MS,
+  MAX_GEMINI_MAX_RPM,
+  MAX_GEMINI_MIN_INTERVAL_MS,
+  MAX_GEMINI_RATE_LIMIT_WINDOW_MS,
+  MIN_GEMINI_MAX_RPM,
+  MIN_GEMINI_RATE_LIMIT_WINDOW_MS,
+  PostgresGeminiRateLimiter,
+  createInMemoryGeminiRateLimiterFromEnv,
+  createPassthroughGeminiRateLimiter,
+  createPostgresGeminiRateLimiterFromEnv,
+  normalizeRateLimitBucketKey,
+  readGeminiRateLimitConfigFromEnv,
+  type GeminiRateLimitAcquireRequest,
+  type GeminiRateLimitAcquireResult,
+  type GeminiRateLimitConfig,
+  type GeminiRateLimitRejectionReason,
+  type GeminiRateLimiter,
+  type GeminiRateLimiterBackend,
+  type InMemoryGeminiRateLimiterOptions,
+  type PostgresGeminiRateLimiterOptions,
+} from './gemini-rate-limiter.ts';
+export {
   FORECAST_OUTCOME_KINDS,
   executeForecastApiRequest,
   resolveCanonicalWithInterpretation,
@@ -255,6 +286,7 @@ export {
   DEFAULT_EXPECTED_GEMINI_MODEL,
   DEFAULT_FORECAST_TIMEOUT_MS,
   DEFAULT_HEALTH_TIMEOUT_MS,
+  DEFAULT_REMOTE_PROBE_SPACING_MS,
   PRODUCTION_VERIFICATION_PROBES,
   detectSecretLeaks,
   formatProductionVerificationReport,
@@ -514,7 +546,11 @@ export async function startOracleServer(
       options?.questionInterpreter ?? null;
     if (!resolvedInterpreter) {
       try {
-        resolvedInterpreter = createGeminiQuestionInterpreterFromEnv();
+        const sharedRateLimiter = createPostgresGeminiRateLimiterFromEnv(pool);
+        resolvedInterpreter = createGeminiQuestionInterpreterFromEnv(
+          process.env,
+          { rateLimiter: sharedRateLimiter },
+        );
       } catch {
         // Keep boot non-fatal if optional GEMINI_MODEL env var is malformed;
         // /v1/health and /v1/forecasts report AI interpretation as unavailable.

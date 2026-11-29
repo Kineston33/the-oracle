@@ -9,16 +9,18 @@ requirements:
    directly to PostgreSQL.
 2. **Backend (`src/server/`)**: A Node.js HTTP read API (`src/server/api.ts`,
    `src/server/index.ts`), persistent PostgreSQL 16+ `PublicationRegistry`
-   adapter (`src/server/postgres-registry.ts`), and SQL migration/security-audit
-   runner (`src/server/migrate.ts`,
+   adapter (`src/server/postgres-registry.ts`), PostgreSQL-backed + in-memory
+   Gemini RPM rate limiter (`src/server/gemini-rate-limiter.ts`), and SQL
+   migration/security-audit runner (`src/server/migrate.ts`,
    `src/server/migrations/0001_oracle_ledger_v1_10.sql`,
+   `src/server/migrations/0002_gemini_rate_limiter.sql`,
    `src/server/migrations/audit_v1_10.sql`) implementing Official Publication
    Protocol v1.10 (`docs/PUBLICATION-API-CONTRACT.md`).
 
 > **Current deployment status**:
-> - **Neon Production PostgreSQL 16**: Migration `0001_oracle_ledger_v1_10.sql` has been applied to the Neon `production` branch (`wispy-cell-45340306`), with `oracle_ledger` tables, append-only triggers, `SECURITY DEFINER` RPCs, and restricted `oracle_app` runtime permissions verified.
+> - **Neon Production PostgreSQL 16**: Migration `0001_oracle_ledger_v1_10.sql` has been applied to the Neon `production` branch (`wispy-cell-45340306`), with `oracle_ledger` tables, append-only triggers, `SECURITY DEFINER` RPCs, and restricted `oracle_app` runtime permissions verified. Migration `0002_gemini_rate_limiter.sql` adds optional cross-instance `oracle_runtime` RPM coordination (`PostgresGeminiRateLimiter` gracefully falls back to in-memory limiting until `0002` is applied via `.github/workflows/neon-production-migration.yml`).
 > - **Render Web Service (`npm run build` → `npm start`)**: Deployed and live with `DATABASE_URL` connected as `oracle_app`. When `dist/index.html` is built (`npm run build`), the Node.js server in `src/server/index.ts` serves both the `/v1/*` JSON API and the public React SPA (`dist/`) with client-side route fallback from a single free Render service (`$0/month`).
-> - **Stage 2B-2A backend vs. pending frontend Explore integration**: The Node.js server now exposes `POST /v1/forecasts` and `GET /v1/forecasts/status` backed by server-side Gemini interpretation (`gemini-3.8-flash` by default) and the deterministic scientific pipeline (`runScientificForecastPipeline`). Connecting the frontend Explore UI (`src/pages/Explore.tsx`) to `POST /v1/forecasts` remains a separate pending stage; until that stage lands, `/explore` continues to run local deterministic exploration only.
+> - **Stage 2B-2C backend vs. pending frontend Explore integration**: The Node.js server exposes `POST /v1/forecasts` and `GET /v1/forecasts/status` backed by server-side Gemini interpretation (`gemini-3.8-flash` by default), proactive RPM/spacing rate limiting (`4 RPM` / `5s` default ceiling with HTTP `429` + `Retry-After` propagation), and the deterministic scientific pipeline (`runScientificForecastPipeline`). Connecting the frontend Explore UI (`src/pages/Explore.tsx`) to `POST /v1/forecasts` remains a separate pending stage; until that stage lands, `/explore` continues to run local deterministic exploration only.
 
 ---
 
@@ -101,15 +103,19 @@ Serving official predictions (`demo: false`) and the ledger read API
    service in `src/server/index.ts` (`startOracleServer()` /
    `runOracleServerCli()`).
 2. **A PostgreSQL 16+ database** (`server_version_num >= 160000`) where:
-   - Migration `src/server/migrations/0001_oracle_ledger_v1_10.sql` has been
-     applied out-of-band via `runLedgerMigrations()` using a direct (non-pooled)
+   - Migrations `src/server/migrations/0001_oracle_ledger_v1_10.sql` and
+     `src/server/migrations/0002_gemini_rate_limiter.sql` have been applied
+     out-of-band via `runLedgerMigrations()` using a direct (non-pooled)
      administrative/migration connection.
    - The §2.5 live catalog security audit (`src/server/migrations/audit_v1_10.sql`
      via `runLedgerSecurityAudit()`) has verified `oracle_migrator` ownership
      (`NOLOGIN`) and restricted `oracle_app` runtime privileges (`compliant: true`,
      zero violations).
    - The Node.js server connects at runtime using `DATABASE_URL` configured for
-     the least-privilege `oracle_app` role.
+     the least-privilege `oracle_app` role (`PostgresGeminiRateLimiter` also
+     gracefully degrades to single-instance in-memory rate limiting if
+     `0002_gemini_rate_limiter.sql` has not yet been applied to an existing
+     deployment).
 
 ### Safe PostgreSQL 16+ migration & `oracle_app` verification (`npm run db:migrate`)
 
@@ -157,9 +163,14 @@ MIGRATION_DATABASE_URL="postgresql://neondb_owner:<owner_password>@ep-<endpoint>
      - The real branch identity of a remote/Neon endpoint cannot be verified
        (fail-closed).
 3. **Transactional DDL, `oracle_app` provisioning, and post-migration audit**:
-   - Executes `0001_oracle_ledger_v1_10.sql` and configures `oracle_app`'s login
-     password inside an explicit `BEGIN ... COMMIT` transaction (supporting both
-     PostgreSQL superusers and Neon's non-superuser `neondb_owner` role).
+   - Executes `0001_oracle_ledger_v1_10.sql` and `0002_gemini_rate_limiter.sql`
+     and configures `oracle_app`'s login password inside an explicit
+     `BEGIN ... COMMIT` transaction (supporting both PostgreSQL superusers and
+     Neon's non-superuser `neondb_owner` role). `0002_gemini_rate_limiter.sql`
+     creates `oracle_runtime.gemini_rate_limits` owned by `oracle_migrator`
+     plus PgBouncer-safe single-statement `SECURITY DEFINER` RPCs
+     (`acquire_gemini_rate_limit_slot`, `record_gemini_rate_limit_cooldown`)
+     executable only by `oracle_app`.
    - Runs `runLedgerSecurityAudit()` (§2.5 Steps A, B, and C) and verifies zero
      role-membership or privilege/ACL violations (`compliant: true`).
    - When `ORACLE_APP_PASSWORD` is provided, opens a live verification
@@ -216,7 +227,7 @@ When started via `npm start` (`node build/server/index.js`) or
 - **No secret leakage in logs**: startup and shutdown logs redact any
   `postgres://` / `postgresql://` URIs, `password=` tokens, bearer tokens, and
   Google/Gemini API keys via `redactSecrets()` and `redactProviderSecrets()`.
-  - **Server-side AI question interpretation (`GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_MAX_OUTPUT_TOKENS`, `GEMINI_THINKING_LEVEL`)**:
+  - **Server-side AI question interpretation (`GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_MAX_OUTPUT_TOKENS`, `GEMINI_THINKING_LEVEL`, `GEMINI_MAX_RPM`, `GEMINI_MIN_INTERVAL_MS`)**:
     - `POST /v1/forecasts` uses `@google/genai` strictly on the Node.js server
       (default model `gemini-3.8-flash`, configurable via `GEMINI_MODEL`) via
       `models.generateContent` with `responseMimeType: "application/json"`,
@@ -225,11 +236,23 @@ When started via `npm start` (`node build/server/index.js`) or
       output tokens), and `thinkingConfig: { thinkingLevel: "LOW" }` on Gemini
       3+/4+ models (avoiding default `MEDIUM` thinking token overhead and
       omitting deprecated `temperature` on Gemini 3.6+/3.8+).
-    - **No silent model fallback**: if `GEMINI_MODEL` (or default
-      `gemini-3.8-flash`) is unavailable, unknown, deprecated, or rejects
-      `generateContent` structured JSON schema output, the server never falls back
-      to an older model and returns an explicit provider failure (`HTTP 502`,
-      `outcomeKind: "provider-failure"`, `error: "provider_model_unavailable"`).
+    - **Proactive global rate limiting & `429` fast-fail protection**: every
+      outgoing Gemini attempt (including retries and `MAX_TOKENS` recovery)
+      acquires a global sliding-window / spacing slot (`DEFAULT_GEMINI_MAX_RPM = 4`
+      within `60s`, `DEFAULT_GEMINI_MIN_INTERVAL_MS = 5000`, optional overrides
+      `GEMINI_MAX_RPM` / `GEMINI_MIN_INTERVAL_MS` with zero required Render env
+      vars). Wait time exceeding the remaining request deadline fails fast with
+      HTTP `429` (`provider_rate_limited`, `Retry-After` header) without
+      consuming upstream quota, and upstream HTTP `429` responses record a
+      shared cooldown window instead of retrying aggressively every few seconds.
+    - **No silent model fallback & distinct error mapping**: if `GEMINI_MODEL`
+      (or default `gemini-3.8-flash`) is unavailable, unknown, deprecated, or
+      rejects `generateContent` structured JSON schema output, the server never
+      falls back to an older model and returns an explicit provider failure
+      (`HTTP 502`, `outcomeKind: "provider-failure"`,
+      `error: "provider_model_unavailable"`, or `HTTP 400`-origin parameter
+      rejection details distinct from `429` RPM limits and `503`/`504`
+      upstream failures).
   - **Pending frontend integration**: frontend Explore integration
     (`src/pages/Explore.tsx` invoking `POST /v1/forecasts`) remains a separate
     pending stage.
@@ -275,13 +298,17 @@ To run it from the GitHub web UI:
 5. Inspect the workflow run logs and the job Summary (`PASSED` or `FAILED` plus the full verification report).
 
 > **Manual API Usage Notice:** Running this workflow is strictly manual and
-> executes multiple **real `POST /v1/forecasts` calls** against the deployed
-> Render backend, consuming real **Gemini (`gemini-3.8-flash`)** requests and
-> real **evidence-provider (`EvidenceHarvester`)** lookups. Both preflight
-> (`GET /v1/health` and `GET /v1/forecasts/status`) and the initial official
-> ledger snapshot (`GET /v1/predictions?includeDemo=false`) must pass before any
-> `POST` or `DELETE` call is issued; if either gate fails, the verifier records
-> the failure and halts immediately so no Gemini quota is consumed.
+> executes a quota-safe default of **2 real `POST /v1/forecasts` calls**
+> (`real-gemini-to-pipeline-quantitative` + `real-gemini-incomplete-abstention`)
+> spaced `16s` apart (`<= 3.75 RPM`, safely under the `4 RPM` operational
+> ceiling) against the deployed Render backend, halting remaining Gemini probes
+> automatically if an earlier probe hits HTTP `429` or a permanent provider
+> failure. Pass `--include-extended-probes` locally if all 4 Gemini probes are
+> explicitly desired. Both preflight (`GET /v1/health` and
+> `GET /v1/forecasts/status`) and the initial official ledger snapshot
+> (`GET /v1/predictions?includeDemo=false`) must pass before any `POST` or
+> `DELETE` call is issued; if either gate fails, the verifier records the
+> failure and halts immediately so no Gemini quota is consumed.
 
 #### Safety & Verification Guarantees
 
@@ -347,6 +374,8 @@ and CI workflows using placeholder formats only:
 | Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_MAX_ATTEMPTS` | Optional (default `3`, clamped `1..3`) | Maximum bounded attempts per Gemini request (`GeminiQuestionInterpreter` owns retries with equal-jitter exponential backoff `600..3000` ms; `@google/genai` SDK `retryOptions.attempts` is pinned to `1` so retries never multiply across layers) |
 | Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_MAX_OUTPUT_TOKENS` | Optional (default `8192`, clamped `256..65536`) | Maximum output token budget passed to Gemini (`gemini-3.8-flash` caps combined `thoughtsTokenCount + candidatesTokenCount` up to `65536`). If `finishReason='MAX_TOKENS'` occurs on an earlier attempt with headroom below `65536`, at most one bounded doubling retry is attempted within the remaining global deadline; truncated JSON is never accepted |
 | Backend runtime (`src/server/gemini-provider.ts`) | `GEMINI_THINKING_LEVEL` | Optional (default `low` on Gemini 3+/4+; `default` on older models; allowed: `low`, `medium`, `high`, `minimal`, `default`) | Thinking effort configured via `thinkingConfig.thinkingLevel`. `gemini-3.8-flash` defaults to `low` for predictable structured-JSON latency and token headroom, and rejects unsupported `minimal` |
+| Backend runtime (`src/server/gemini-rate-limiter.ts`) | `GEMINI_MAX_RPM` | Optional (default `4`, clamped `1..1000`) | Global maximum Gemini requests allowed per rolling `60,000 ms` window across concurrent requests and retries (kept safely below Gemini free-tier `5 RPM` ceiling; enforced via PostgreSQL `oracle_runtime` when migrated, with automatic in-memory fallback) |
+| Backend runtime (`src/server/gemini-rate-limiter.ts`) | `GEMINI_MIN_INTERVAL_MS` | Optional (default `5000`, clamped `0..60000`) | Minimum spacing in milliseconds enforced between consecutive Gemini `generateContent` calls to prevent short bursts triggering HTTP `429` |
 | Backend runtime (`src/server/index.ts`) | `PORT` | Optional (default `3001`) | TCP port for the Node.js HTTP read API & static SPA server |
 | Backend runtime (`src/server/index.ts`) | `HOST` | Optional (default `0.0.0.0`) | Bind address for the Node.js HTTP read API & static SPA server |
 | Backend runtime (`src/server/index.ts`) | `ORACLE_PUBLICATION_TOKEN` | Optional (fail-closed if unset) | High-entropy bearer secret (>= 16 chars) authorizing trusted server-side calls to `POST /v1/publications` and `POST /v1/predictions/:id/events` |
