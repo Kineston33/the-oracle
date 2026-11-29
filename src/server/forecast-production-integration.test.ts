@@ -38,10 +38,12 @@ import type { OutcomeSpaceDescriptor } from './forecast-types.ts';
 import {
   DEFAULT_FORECAST_TIMEOUT_MS,
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_REMOTE_PROBE_SPACING_MS,
   FORECAST_PIPELINE_VERSION,
   GeminiQuestionInterpreter,
   MAX_GEMINI_TIMEOUT_MS,
   PostgresPublicationRegistry,
+  createPassthroughGeminiRateLimiter,
   createTrustedEvidenceVerifier,
   createTrustedStructuralSymmetryVerifier,
   detectSecretLeaks,
@@ -520,6 +522,7 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
       apiKey: 'AIzaSyFakeTestKeyForProdVerifierLocal01',
       model: DEFAULT_GEMINI_MODEL,
       now: () => FIXED_NOW,
+      rateLimiter: createPassthroughGeminiRateLimiter(),
       client: buildQuestionAwareMockGeminiClient(),
     });
 
@@ -601,6 +604,7 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
       apiKey: 'AIzaSyFakeTestKeyForStrictProdCheck002',
       model: DEFAULT_GEMINI_MODEL,
       now: () => FIXED_NOW,
+      rateLimiter: createPassthroughGeminiRateLimiter(),
       client: buildQuestionAwareMockGeminiClient(),
     });
     const skippedHarvestSrv = await startOracleServer({
@@ -1143,6 +1147,7 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
       model: DEFAULT_GEMINI_MODEL,
       maxAttempts: 1,
       now: () => FIXED_NOW,
+      rateLimiter: createPassthroughGeminiRateLimiter(),
       client: {
         models: {
           generateContent: async (params) => {
@@ -1378,6 +1383,7 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
     const dedupInterp = new GeminiQuestionInterpreter({
       apiKey: 'AIzaSyFakeTestKeyForPgDedup003',
       now: () => FIXED_NOW,
+      rateLimiter: createPassthroughGeminiRateLimiter(),
       client: {
         models: {
           generateContent: async (params) => {
@@ -1692,6 +1698,7 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
       apiKey: secretKey,
       maxAttempts: 1,
       now: () => FIXED_NOW,
+      rateLimiter: createPassthroughGeminiRateLimiter(),
       client: {
         models: {
           generateContent: async (params) => {
@@ -1978,5 +1985,167 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
       GIT_REF_NAME: 'main',
     });
     expect(mainDispatchRun.status).toBe(0);
+  });
+
+  it('6. enforces Stage 2B-2C quota-safe CLI defaults (2 spaced Gemini probes), probeSpacingMs, and early abort on HTTP 429', async () => {
+    expect(DEFAULT_REMOTE_PROBE_SPACING_MS).toBe(16_000);
+
+    const cliDefaults = parseProductionVerificationCliArgs(
+      ['--url', 'https://the-oracle-wiq1.onrender.com'],
+      {},
+    );
+    expect(cliDefaults.includeSecondaryProbe).toBe(false);
+    expect(cliDefaults.includeNonForecastableProbe).toBe(false);
+    expect(cliDefaults.probeSpacingMs).toBe(16_000);
+
+    const cliExtended = parseProductionVerificationCliArgs(
+      [
+        '--url',
+        'https://the-oracle-wiq1.onrender.com',
+        '--include-extended-probes',
+        '--probe-spacing-ms',
+        '18000',
+      ],
+      {},
+    );
+    expect(cliExtended.includeSecondaryProbe).toBe(true);
+    expect(cliExtended.includeNonForecastableProbe).toBe(true);
+    expect(cliExtended.probeSpacingMs).toBe(18_000);
+
+    // 6a. Spaced 2-probe execution against real startOracleServer + PostgreSQL 16
+    let geminiCalls = 0;
+    const sleepCalls: number[] = [];
+    const clientBase = buildQuestionAwareMockGeminiClient();
+    const countedInterp = new GeminiQuestionInterpreter({
+      apiKey: 'AIzaSyFakeStage2B2CVerifierSpacingKey1',
+      model: DEFAULT_GEMINI_MODEL,
+      now: () => FIXED_NOW,
+      rateLimiter: createPassthroughGeminiRateLimiter(),
+      client: {
+        models: {
+          generateContent: async (params) => {
+            geminiCalls += 1;
+            return clientBase.models.generateContent(params);
+          },
+        },
+      },
+    });
+    const spacedSrv = await startOracleServer({
+      databaseUrl: cluster.appConnectionString,
+      host: '127.0.0.1',
+      port: 0,
+      staticDir: null,
+      now: () => FIXED_NOW,
+      questionInterpreter: countedInterp,
+      forecastHarvestDefaults: {
+        providers: ['openalex'],
+        adapters: [createDocumentaryAdapter(FIXED_NOW)],
+      },
+    });
+    activeServers.push(spacedSrv);
+
+    const spacedReport = await verifyForecastProductionIntegration({
+      baseUrl: `http://127.0.0.1:${spacedSrv.port}`,
+      expectedModel: DEFAULT_GEMINI_MODEL,
+      includeSecondaryProbe: false,
+      includeNonForecastableProbe: false,
+      probeSpacingMs: DEFAULT_REMOTE_PROBE_SPACING_MS,
+      stopOnRateLimitOrPermanentFailure: true,
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      now: () => FIXED_NOW,
+    });
+    expect(spacedReport.passed).toBe(true);
+    expect(spacedReport.ledgerVerified).toBe(true);
+    expect(spacedReport.ledgerBaseline.mutated).toBe(false);
+    // Exactly 2 Gemini calls (primary quantitative + incomplete abstention) spaced by 16,000 ms!
+    expect(geminiCalls).toBe(2);
+    expect(sleepCalls).toEqual([16_000]);
+    expect(
+      spacedReport.checks.find(
+        (c) => c.id === 'real-gemini-to-pipeline-non-quantitative',
+      )?.status,
+    ).toBe('skipped');
+    expect(
+      spacedReport.checks.find(
+        (c) => c.id === 'real-gemini-non-forecastable-rejection',
+      )?.status,
+    ).toBe('skipped');
+
+    // 6b. Early abort when Probe 1 returns HTTP 429 + Retry-After propagation -> saves Probe 2 quota!
+    let abortCaseCalls = 0;
+    const rateLimitedInterp = new GeminiQuestionInterpreter({
+      apiKey: 'AIzaSyFakeStage2B2CVerifier429AbortKey1',
+      model: DEFAULT_GEMINI_MODEL,
+      maxAttempts: 1,
+      now: () => FIXED_NOW,
+      client: {
+        models: {
+          generateContent: async () => {
+            abortCaseCalls += 1;
+            throw new ApiError({
+              status: 429,
+              message: 'RESOURCE_EXHAUSTED "retryDelay": "45s"',
+            });
+          },
+        },
+      },
+    });
+    const abortSrv = await startOracleServer({
+      databaseUrl: cluster.appConnectionString,
+      host: '127.0.0.1',
+      port: 0,
+      staticDir: null,
+      now: () => FIXED_NOW,
+      questionInterpreter: rateLimitedInterp,
+      forecastHarvestDefaults: { skipRemoteHarvest: true },
+    });
+    activeServers.push(abortSrv);
+
+    const abortSleepCalls: number[] = [];
+    const abortReport = await verifyForecastProductionIntegration({
+      baseUrl: `http://127.0.0.1:${abortSrv.port}`,
+      expectedModel: DEFAULT_GEMINI_MODEL,
+      includeSecondaryProbe: false,
+      includeNonForecastableProbe: false,
+      probeSpacingMs: DEFAULT_REMOTE_PROBE_SPACING_MS,
+      stopOnRateLimitOrPermanentFailure: true,
+      sleep: async (ms) => {
+        abortSleepCalls.push(ms);
+      },
+      now: () => FIXED_NOW,
+    });
+    expect(abortReport.passed).toBe(false);
+    expect(abortReport.ledgerVerified).toBe(true);
+    expect(abortReport.ledgerBaseline.mutated).toBe(false);
+    expect(abortCaseCalls).toBe(1);
+    expect(abortSleepCalls).toEqual([]);
+    const primary429Check = abortReport.checks.find(
+      (c) => c.id === 'real-gemini-to-pipeline-quantitative',
+    );
+    expect(primary429Check).toMatchObject({
+      status: 'failed',
+      httpStatus: 429,
+      outcomeKind: 'provider-failure',
+      details: {
+        failureCategory: 'transient-provider-failure',
+        error: 'provider_rate_limited',
+        retryAfterSeconds: 45,
+      },
+    });
+    const skippedAbig = abortReport.checks.find(
+      (c) => c.id === 'real-gemini-incomplete-abstention',
+    );
+    expect(skippedAbig).toMatchObject({
+      status: 'skipped',
+      details: {
+        abortedEarlyForQuota: true,
+      },
+    });
+    expect(
+      abortReport.checks.find((c) => c.id === 'ledger-immutability-post-run')
+        ?.status,
+    ).toBe('passed');
   });
 });

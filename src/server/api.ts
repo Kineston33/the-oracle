@@ -78,6 +78,10 @@ import {
   type ForecastServiceDeps,
 } from './forecast-service.ts';
 import { createGeminiQuestionInterpreterFromEnv } from './gemini-provider.ts';
+import {
+  createInMemoryGeminiRateLimiterFromEnv,
+  type GeminiRateLimiter,
+} from './gemini-rate-limiter.ts';
 import type {
   PostgresPublicationRegistry,
   PredictionEventsVerification,
@@ -149,6 +153,7 @@ const MAX_FORECAST_JSON_BODY_BYTES = 16 * 1024;
 const DEFAULT_MAX_CONCURRENT_FORECASTS = 4;
 
 const forecastConcurrencyByDeps = new WeakMap<OracleApiServerDeps, { active: number }>();
+const fallbackRateLimiterByDeps = new WeakMap<OracleApiServerDeps, GeminiRateLimiter>();
 
 function resolveQuestionInterpreterState(deps: OracleApiServerDeps): {
   provider: QuestionInterpreterProvider | null;
@@ -161,7 +166,14 @@ function resolveQuestionInterpreterState(deps: OracleApiServerDeps): {
     };
   }
   try {
-    const gemini = createGeminiQuestionInterpreterFromEnv();
+    let rateLimiter = fallbackRateLimiterByDeps.get(deps);
+    if (!rateLimiter) {
+      rateLimiter = createInMemoryGeminiRateLimiterFromEnv();
+      fallbackRateLimiterByDeps.set(deps, rateLimiter);
+    }
+    const gemini = createGeminiQuestionInterpreterFromEnv(process.env, {
+      rateLimiter,
+    });
     return {
       provider: gemini,
       status: gemini.getStatus(),
@@ -1173,7 +1185,10 @@ export async function handleOracleApiRequest(
           ...(forecastClock !== undefined ? { now: forecastClock } : {}),
         });
         if (!res.writableEnded && !res.destroyed) {
-          sendJson(res, resultPayload.statusCode, resultPayload.body, corsHeaders);
+          sendJson(res, resultPayload.statusCode, resultPayload.body, {
+            ...corsHeaders,
+            ...(resultPayload.headers ?? {}),
+          });
         }
         return;
       } finally {

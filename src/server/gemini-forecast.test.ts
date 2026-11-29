@@ -18,14 +18,19 @@ import type { EvidenceHarvestResult } from './evidence-harvester.ts';
 import type { OutcomeSpaceDescriptor } from './forecast-types.ts';
 import {
   DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS,
+  DEFAULT_GEMINI_COOLDOWN_FALLBACK_MS,
   DEFAULT_GEMINI_MAX_ATTEMPTS,
   DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
+  DEFAULT_GEMINI_MAX_RPM,
+  DEFAULT_GEMINI_MIN_INTERVAL_MS,
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_RATE_LIMIT_WINDOW_MS,
   DEFAULT_GEMINI_RETRY_INITIAL_DELAY_MS,
   DEFAULT_GEMINI_RETRY_MAX_DELAY_MS,
   DEFAULT_GEMINI_THINKING_LEVEL,
   DEFAULT_GEMINI_TIMEOUT_MS,
   GeminiQuestionInterpreter,
+  InMemoryGeminiRateLimiter,
   MAX_GEMINI_MAX_ATTEMPTS,
   MAX_GEMINI_MAX_OUTPUT_TOKENS,
   MAX_GEMINI_TIMEOUT_MS,
@@ -34,6 +39,7 @@ import {
   QuestionInterpretationError,
   createGeminiQuestionInterpreterFromEnv,
   createOracleApiServer,
+  createPassthroughGeminiRateLimiter,
   createTrustedEvidenceVerifier,
   createTrustedStructuralSymmetryVerifier,
   executeScientificMethod,
@@ -43,6 +49,7 @@ import {
   normalizeConditionUnit,
   normalizeGeminiThinkingLevel,
   readGeminiConfigFromEnv,
+  readGeminiRateLimitConfigFromEnv,
   redactProviderSecrets,
   redactSecrets,
   resolveCanonicalWithInterpretation,
@@ -391,6 +398,12 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
         model: 'gemini-3.8-flash',
         configured: true,
         status: 'ready',
+        rateLimit: {
+          backend: 'in-memory',
+          maxRpm: 4,
+          minIntervalMs: 5_000,
+          windowMs: 60_000,
+        },
       });
 
       const result = await interpreter.interpretQuestion({
@@ -619,6 +632,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
         new GeminiQuestionInterpreter({
           apiKey: secretKey,
           model: 'gemini-3.8-flash',
+          rateLimiter: createPassthroughGeminiRateLimiter(),
           client: createMockGeminiClient(impl),
         });
 
@@ -1339,6 +1353,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
       const interpreter = new GeminiQuestionInterpreter({
         apiKey: secretKey,
         now: () => FIXED_NOW,
+        rateLimiter: createPassthroughGeminiRateLimiter(),
         client: createMockGeminiClient(async () => {
           if (mode === 'rate-limit') {
             throw new ApiError({
@@ -1570,6 +1585,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
       const subYearInterp = new GeminiQuestionInterpreter({
         apiKey: 'AIzaSyFakeTestKeyForSubYearHorizon00066',
         now: () => FIXED_NOW,
+        rateLimiter: createPassthroughGeminiRateLimiter(),
         client: createMockGeminiClient(async () => ({
           text: JSON.stringify(
             buildValidGeminiJsonPayload({
@@ -2924,6 +2940,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
               sleepDelays.push(ms);
             },
             random: () => 0.5,
+            rateLimiter: createPassthroughGeminiRateLimiter(),
           },
         );
 
@@ -2995,6 +3012,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
               sleepDelays.push(ms);
             },
             random: () => 1,
+            rateLimiter: createPassthroughGeminiRateLimiter(),
           },
         );
 
@@ -3047,7 +3065,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
       }
     });
 
-    it('retries boundedly on HTTP 429, honors capped retryDelay/backoff, and fails closed without fabricated output when 429 persists', async () => {
+    it('respects explicit short Retry-After on HTTP 429, halts non-aggressively on long 120s retryDelay, propagates global cooldown + Retry-After header, and fails closed without fabricated output', async () => {
       const requestedUrls: string[] = [];
       const sleepDelays: number[] = [];
       const fakeSecret = 'AIzaSyFakeSdk429KeyForUnitTests1234567';
@@ -3100,6 +3118,15 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
         });
 
       try {
+        let virtualMs = 1_764_244_800_000;
+        const limiter = new InMemoryGeminiRateLimiter({
+          maxRpm: 100,
+          minIntervalMs: 0,
+          nowMs: () => virtualMs,
+          sleep: async (ms) => {
+            virtualMs += ms;
+          },
+        });
         const recovering = createGeminiQuestionInterpreterFromEnv(
           {
             GEMINI_API_KEY: fakeSecret,
@@ -3107,8 +3134,11 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
           },
           {
             now: () => FIXED_NOW,
+            nowMs: () => virtualMs,
+            rateLimiter: limiter,
             sleep: async (ms) => {
               sleepDelays.push(ms);
+              virtualMs += ms;
             },
             random: () => 0,
           },
@@ -3119,10 +3149,11 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
         });
         expect(ok.model).toBe('gemini-3.8-flash');
         expect(requestedUrls).toHaveLength(2);
-        // retryDelay "2s" (=2000 ms) respected within retryMaxDelayMs (3000 ms)
+        // Short retryDelay "2s" (=2000 ms) fits inside remaining deadline and is honored cleanly
         expect(sleepDelays).toEqual([2000]);
 
-        // Now persistent 429 with huge 120s retryDelay -> capped by retryMaxDelayMs (3000ms) and stops at maxAttempts=3
+        // Now 429 with huge 120s retryDelay -> MUST NOT clamp to 3s or retry aggressively!
+        // Stops immediately after 1 call, sleeps 0ms, and records global cooldown for 120s.
         requestedUrls.length = 0;
         sleepDelays.length = 0;
         fetchSpy.mockImplementation(async (input, init) => {
@@ -3157,11 +3188,13 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
           code: 'provider_rate_limited',
           httpStatus: 429,
           retryable: true,
+          retryAfterMs: 120_000,
         });
-        expect(requestedUrls).toHaveLength(3);
-        expect(sleepDelays).toEqual([3000, 3000]);
+        expect(requestedUrls).toHaveLength(1);
+        expect(sleepDelays).toEqual([]);
 
-        // Verify POST /v1/forecasts returns 429 provider-failure without secrets or fabricated data
+        // Verify POST /v1/forecasts honors active cooldown (0 extra Gemini calls!) + Retry-After header
+        requestedUrls.length = 0;
         const { baseUrl, close } = await startTestHttpServer({
           registry: createStubRegistry(),
           now: () => FIXED_NOW,
@@ -3178,11 +3211,14 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
           }),
         });
         expect(res429.status).toBe(429);
+        expect(res429.headers.get('retry-after')).toBe('120');
+        expect(requestedUrls).toHaveLength(0);
         const text429 = await res429.text();
         expect(text429).not.toContain(fakeSecret);
         const body429 = JSON.parse(text429) as Record<string, unknown>;
         expect(body429.outcomeKind).toBe('provider-failure');
         expect(body429.error).toBe('provider_rate_limited');
+        expect(body429.retryAfterMs).toBe(120_000);
         expect(body429.pipelineInvoked).toBe(false);
         expect(body429.isEmpiricalForecast).toBeUndefined();
         expect(body429.forecastKind).toBeUndefined();
@@ -3266,6 +3302,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
           maxAttempts: 2,
           retryInitialDelayMs: 50,
           retryMaxDelayMs: 50,
+          rateLimiter: createPassthroughGeminiRateLimiter(),
           now: () => FIXED_NOW,
         });
 
@@ -3320,6 +3357,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
           maxAttempts: 3,
           retryInitialDelayMs: 100,
           retryMaxDelayMs: 100,
+          rateLimiter: createPassthroughGeminiRateLimiter(),
           now: () => FIXED_NOW,
         });
 
@@ -3397,6 +3435,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
           maxAttempts: 3,
           retryInitialDelayMs: 10,
           retryMaxDelayMs: 20,
+          rateLimiter: createPassthroughGeminiRateLimiter(),
           now: () => FIXED_NOW,
         });
 
@@ -3540,6 +3579,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
           maxAttempts: 2,
           retryInitialDelayMs: 5,
           retryMaxDelayMs: 10,
+          rateLimiter: createPassthroughGeminiRateLimiter(),
           client: createMockGeminiClient(async () => {
             modeCalls += 1;
             throw new ApiError({
@@ -3837,7 +3877,10 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
             GEMINI_THINKING_LEVEL: 'medium',
             GEMINI_MAX_ATTEMPTS: '3',
           },
-          { now: () => FIXED_NOW },
+          {
+            now: () => FIXED_NOW,
+            rateLimiter: createPassthroughGeminiRateLimiter(),
+          },
         );
 
         const res = await interpreter.interpretQuestion({
@@ -3915,7 +3958,10 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
             GEMINI_MAX_OUTPUT_TOKENS: '8192',
             GEMINI_MAX_ATTEMPTS: '3',
           },
-          { now: () => FIXED_NOW },
+          {
+            now: () => FIXED_NOW,
+            rateLimiter: createPassthroughGeminiRateLimiter(),
+          },
         );
 
         const { baseUrl, close } = await startTestHttpServer({
@@ -4043,6 +4089,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
             now: () => FIXED_NOW,
             sleep: async () => {},
             random: () => 0.5,
+            rateLimiter: createPassthroughGeminiRateLimiter(),
           },
         );
         const ok = await recovering.interpretQuestion({
@@ -4184,6 +4231,382 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
       expect(calls).toBe(1);
       expect(sawAbortEvent).toBe(true);
       expect(capturedSignals[0]?.aborted).toBe(true);
+    });
+  });
+
+  describe('8. Stage 2B-2C — Global RPM & Spacing Rate Limiter, Cooldown Fast-Fail, Retry-After Propagation & Diagnostics', () => {
+    it('enforces safe default 4 RPM / 5s spacing config and bounded env overrides without required env vars', () => {
+      expect(DEFAULT_GEMINI_MAX_RPM).toBe(4);
+      expect(DEFAULT_GEMINI_MIN_INTERVAL_MS).toBe(5_000);
+      expect(DEFAULT_GEMINI_RATE_LIMIT_WINDOW_MS).toBe(60_000);
+      expect(DEFAULT_GEMINI_COOLDOWN_FALLBACK_MS).toBe(15_000);
+
+      const defaults = readGeminiRateLimitConfigFromEnv({});
+      expect(defaults).toEqual({
+        maxRpm: 4,
+        minIntervalMs: 5_000,
+        windowMs: 60_000,
+        bucketKey: 'gemini:default',
+      });
+
+      const custom = readGeminiRateLimitConfigFromEnv({
+        GEMINI_MAX_RPM: '12',
+        GEMINI_MIN_INTERVAL_MS: '1500',
+        GEMINI_RATE_LIMIT_WINDOW_MS: '30000',
+        GEMINI_RATE_LIMIT_BUCKET: 'custom-bucket',
+      });
+      expect(custom).toEqual({
+        maxRpm: 12,
+        minIntervalMs: 1_500,
+        windowMs: 30_000,
+        bucketKey: 'custom-bucket',
+      });
+
+      const clamped = readGeminiRateLimitConfigFromEnv({
+        GEMINI_MAX_RPM: '0',
+        GEMINI_MIN_INTERVAL_MS: '999999',
+        GEMINI_RATE_LIMIT_WINDOW_MS: '100',
+      });
+      expect(clamped.maxRpm).toBe(1);
+      expect(clamped.minIntervalMs).toBe(60_000);
+      expect(clamped.windowMs).toBe(1_000);
+    });
+
+    it('paces concurrent bursts under 4 RPM / 5s spacing, fails fast on window exhaustion without wasting quota, and recovers once window expires', async () => {
+      let virtualMs = 1_764_244_800_000;
+      const baseMs = virtualMs;
+      const timers: Array<{ wakeAt: number; resolve: () => void }> = [];
+      let pumpScheduled = false;
+      const schedulePump = () => {
+        if (pumpScheduled) return;
+        pumpScheduled = true;
+        setTimeout(() => {
+          pumpScheduled = false;
+          if (timers.length === 0) return;
+          timers.sort((a, b) => a.wakeAt - b.wakeAt);
+          const nextWake = timers[0]!.wakeAt;
+          if (nextWake > virtualMs) {
+            virtualMs = nextWake;
+          }
+          while (timers.length > 0 && timers[0]!.wakeAt <= virtualMs) {
+            timers.shift()!.resolve();
+          }
+          if (timers.length > 0) {
+            schedulePump();
+          }
+        }, 0);
+      };
+      const callStartOffsets: number[] = [];
+      const sleepDurations: number[] = [];
+      const virtualSleep = (ms: number) =>
+        new Promise<void>((resolve) => {
+          if (ms <= 0) {
+            resolve();
+            return;
+          }
+          sleepDurations.push(ms);
+          timers.push({ wakeAt: virtualMs + ms, resolve });
+          schedulePump();
+        });
+
+      const limiter = new InMemoryGeminiRateLimiter({
+        maxRpm: 4,
+        minIntervalMs: 5_000,
+        windowMs: 60_000,
+        nowMs: () => virtualMs,
+        sleep: virtualSleep,
+        random: () => 0,
+      });
+
+      const interpreter = new GeminiQuestionInterpreter({
+        apiKey: 'AIzaSyFakeStage2B2CBurstTestKey123456',
+        timeoutMs: 28_000,
+        maxAttempts: 1,
+        rateLimiter: limiter,
+        now: () => FIXED_NOW,
+        nowMs: () => virtualMs,
+        sleep: virtualSleep,
+        client: createMockGeminiClient(async () => {
+          callStartOffsets.push(virtualMs - baseMs);
+          return {
+            text: JSON.stringify(buildValidGeminiJsonPayload()),
+          };
+        }),
+      });
+
+      const burstOutcomes = await Promise.allSettled(
+        Array.from({ length: 6 }, (_, i) =>
+          interpreter.interpretQuestion({
+            question: `Will global battery storage exceed ${1000 + i * 10} GW by 2030 per IEA?`,
+            referenceTime: FIXED_NOW,
+          }),
+        ),
+      );
+
+      // Exactly 4 calls admitted within rolling 60s window spaced 5000ms apart!
+      const fulfilled = burstOutcomes.filter((o) => o.status === 'fulfilled');
+      const rejected = burstOutcomes.filter((o) => o.status === 'rejected');
+      expect(fulfilled).toHaveLength(4);
+      expect(rejected).toHaveLength(2);
+      expect(callStartOffsets).toEqual([0, 5_000, 10_000, 15_000]);
+
+      // Calls 5 and 6 failed fast with 429 provider_rate_limited & valid Retry-After WITHOUT calling Gemini
+      for (const r of rejected) {
+        const err = (r as PromiseRejectedResult).reason as QuestionInterpretationError;
+        expect(err).toBeInstanceOf(QuestionInterpretationError);
+        expect(err.code).toBe('provider_rate_limited');
+        expect(err.httpStatus).toBe(429);
+        expect(err.retryable).toBe(true);
+        expect(err.retryAfterMs).toBeGreaterThanOrEqual(44_000);
+      }
+
+      // Advance clock past the 60s rolling window -> next request immediately succeeds
+      virtualMs += 60_001;
+      const postWindow = await interpreter.interpretQuestion({
+        question: 'Will global battery storage exceed 2000 GW by 2030 per IEA?',
+        referenceTime: FIXED_NOW,
+      });
+      expect(postWindow.interpretation.subject.id).toBe('battery-storage');
+      expect(callStartOffsets).toHaveLength(5);
+    });
+
+    it('shares a single rate-limiter across requests in standalone createOracleApiServer when questionInterpreter is omitted', async () => {
+      const originalFetch = globalThis.fetch;
+      let upstreamGeminiCalls = 0;
+      const savedEnv = {
+        GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+        GEMINI_MAX_RPM: process.env.GEMINI_MAX_RPM,
+        GEMINI_MIN_INTERVAL_MS: process.env.GEMINI_MIN_INTERVAL_MS,
+        GEMINI_RATE_LIMIT_WINDOW_MS: process.env.GEMINI_RATE_LIMIT_WINDOW_MS,
+        GEMINI_MAX_ATTEMPTS: process.env.GEMINI_MAX_ATTEMPTS,
+      };
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+            return originalFetch(input, init);
+          }
+          upstreamGeminiCalls += 1;
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [{ text: JSON.stringify(buildValidGeminiJsonPayload()) }],
+                  },
+                  finishReason: 'STOP',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        });
+
+      try {
+        process.env.GEMINI_API_KEY = 'AIzaSyFakeStandaloneApiServerKey12345';
+        process.env.GEMINI_MAX_RPM = '2';
+        process.env.GEMINI_MIN_INTERVAL_MS = '0';
+        process.env.GEMINI_RATE_LIMIT_WINDOW_MS = '60000';
+        process.env.GEMINI_MAX_ATTEMPTS = '1';
+
+        const { baseUrl, close } = await startTestHttpServer({
+          registry: createStubRegistry(),
+          now: () => FIXED_NOW,
+          forecastHarvestDefaults: { skipRemoteHarvest: true },
+        });
+        cleanups.push(close);
+
+        // Request 1 -> 200
+        const r1 = await originalFetch(`${baseUrl}/v1/forecasts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          }),
+        });
+        expect(r1.status).toBe(200);
+
+        // Request 2 -> 200
+        const r2 = await originalFetch(`${baseUrl}/v1/forecasts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: 'Will global battery storage exceed 1200 GW by 2030 per IEA?',
+          }),
+        });
+        expect(r2.status).toBe(200);
+
+        // Request 3 on same standalone server MUST share the 2 RPM limiter -> fast 429 with Retry-After header & 0 extra Gemini calls!
+        const r3 = await originalFetch(`${baseUrl}/v1/forecasts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: 'Will global battery storage exceed 1500 GW by 2030 per IEA?',
+          }),
+        });
+        expect(r3.status).toBe(429);
+        const retryAfterHeader = Number(r3.headers.get('retry-after'));
+        expect(Number.isFinite(retryAfterHeader)).toBe(true);
+        expect(retryAfterHeader).toBeGreaterThanOrEqual(1);
+        const r3Body = (await r3.json()) as Record<string, unknown>;
+        expect(r3Body.error).toBe('provider_rate_limited');
+        expect(typeof r3Body.retryAfterMs).toBe('number');
+        expect(upstreamGeminiCalls).toBe(2);
+      } finally {
+        fetchSpy.mockRestore();
+        for (const [k, v] of Object.entries(savedEnv)) {
+          if (v === undefined) {
+            delete process.env[k];
+          } else {
+            process.env[k] = v;
+          }
+        }
+      }
+    });
+
+    it('halts aggressively on 429 without Retry-After, preserves upstream 400/503/504 diagnostics distinct from RPM limits, and never masks 503 behind 429', async () => {
+      let virtualMs = 1_764_244_800_000;
+      let calls = 0;
+
+      // 1. Bare 429 (no Retry-After / retryDelay) -> stops after 1 attempt, records 15s default cooldown, emits Retry-After: 15
+      const bare429Limiter = new InMemoryGeminiRateLimiter({
+        maxRpm: 100,
+        minIntervalMs: 0,
+        nowMs: () => virtualMs,
+      });
+      const bare429Interp = new GeminiQuestionInterpreter({
+        apiKey: 'AIzaSyFakeBare429NoRetryAfterKey1234',
+        maxAttempts: 3,
+        rateLimiter: bare429Limiter,
+        now: () => FIXED_NOW,
+        nowMs: () => virtualMs,
+        sleep: async (ms) => {
+          virtualMs += ms;
+        },
+        client: createMockGeminiClient(async () => {
+          calls += 1;
+          throw new ApiError({
+            status: 429,
+            message: 'RESOURCE_EXHAUSTED (no retryDelay provided)',
+          });
+        }),
+      });
+
+      await expect(
+        bare429Interp.interpretQuestion({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          referenceTime: FIXED_NOW,
+        }),
+      ).rejects.toMatchObject({
+        code: 'provider_rate_limited',
+        httpStatus: 429,
+        retryable: true,
+        retryAfterMs: 15_000,
+      });
+      expect(calls).toBe(1);
+
+      // Immediate second call hits cooldown -> 0 upstream calls
+      const { baseUrl, close } = await startTestHttpServer({
+        registry: createStubRegistry(),
+        now: () => FIXED_NOW,
+        questionInterpreter: bare429Interp,
+        forecastHarvestDefaults: { skipRemoteHarvest: true },
+      });
+      cleanups.push(close);
+
+      const cooledRes = await fetch(`${baseUrl}/v1/forecasts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+        }),
+      });
+      expect(cooledRes.status).toBe(429);
+      expect(cooledRes.headers.get('retry-after')).toBe('15');
+      await cooledRes.text();
+      expect(calls).toBe(1);
+
+      // 2. HTTP 400 invalid parameter rejection -> distinct non-retryable 502 diagnostic, NEVER misclassified as 429!
+      const bad400Interp = new GeminiQuestionInterpreter({
+        apiKey: 'AIzaSyFakeBad400ParamRejectKey123456',
+        maxAttempts: 3,
+        rateLimiter: createPassthroughGeminiRateLimiter(),
+        client: createMockGeminiClient(async () => {
+          throw new ApiError({
+            status: 400,
+            message: "Invalid value at 'generation_config.thinking_config'",
+          });
+        }),
+      });
+      await expect(
+        bad400Interp.interpretQuestion({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          referenceTime: FIXED_NOW,
+        }),
+      ).rejects.toMatchObject({
+        code: 'provider_upstream_error',
+        httpStatus: 502,
+        retryable: false,
+      });
+      try {
+        await bad400Interp.interpretQuestion({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          referenceTime: FIXED_NOW,
+        });
+        expect.unreachable('expected 400-origin error');
+      } catch (err) {
+        expect((err as Error).message).toContain('HTTP 400');
+        expect((err as QuestionInterpretationError).httpStatus).not.toBe(429);
+      }
+
+      // 3. Attempt 1 returns upstream 503; Attempt 2 blocked by RPM window -> preserves earlier 503 diagnostic instead of masking as 429!
+      let strictNowMs = 1_764_244_800_000;
+      const tight1RpmLimiter = new InMemoryGeminiRateLimiter({
+        maxRpm: 1,
+        minIntervalMs: 5_000,
+        windowMs: 60_000,
+        nowMs: () => strictNowMs,
+        sleep: async (ms) => {
+          strictNowMs += ms;
+        },
+      });
+      const interp503ThenBlocked = new GeminiQuestionInterpreter({
+        apiKey: 'AIzaSyFake503PreservedDiagKey123456',
+        timeoutMs: 28_000,
+        maxAttempts: 2,
+        retryInitialDelayMs: 50,
+        retryMaxDelayMs: 50,
+        rateLimiter: tight1RpmLimiter,
+        now: () => FIXED_NOW,
+        nowMs: () => strictNowMs,
+        sleep: async (ms) => {
+          strictNowMs += ms;
+        },
+        client: createMockGeminiClient(async () => {
+          throw new ApiError({
+            status: 503,
+            message: 'Upstream 503 Service Overloaded',
+          });
+        }),
+      });
+      await expect(
+        interp503ThenBlocked.interpretQuestion({
+          question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
+          referenceTime: FIXED_NOW,
+        }),
+      ).rejects.toMatchObject({
+        code: 'provider_upstream_error',
+        httpStatus: 503,
+        retryable: true,
+      });
     });
   });
 });

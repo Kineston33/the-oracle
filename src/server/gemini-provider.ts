@@ -31,6 +31,22 @@ import {
   type GenerateContentParameters,
 } from '@google/genai';
 import {
+  DEFAULT_GEMINI_COOLDOWN_FALLBACK_MS,
+  DEFAULT_GEMINI_MAX_RPM,
+  DEFAULT_GEMINI_MIN_INTERVAL_MS,
+  DEFAULT_GEMINI_RATE_LIMIT_WINDOW_MS,
+  InMemoryGeminiRateLimiter,
+  MAX_GEMINI_COOLDOWN_MS,
+  MAX_GEMINI_MAX_RPM,
+  MAX_GEMINI_MIN_INTERVAL_MS,
+  MAX_GEMINI_RATE_LIMIT_WINDOW_MS,
+  MIN_GEMINI_MAX_RPM,
+  MIN_GEMINI_RATE_LIMIT_WINDOW_MS,
+  readGeminiRateLimitConfigFromEnv,
+  type GeminiRateLimitAcquireResult,
+  type GeminiRateLimiter,
+} from './gemini-rate-limiter.ts';
+import {
   QUESTION_INTERPRETATION_JSON_SCHEMA,
   QUESTION_INTERPRETATION_SYSTEM_INSTRUCTION,
   QuestionInterpretationError,
@@ -140,6 +156,9 @@ export interface GeminiProviderConfig {
   readonly maxAttempts: number;
   readonly maxOutputTokens: number;
   readonly thinkingLevel: GeminiThinkingLevelSetting;
+  readonly maxRpm: number;
+  readonly minIntervalMs: number;
+  readonly rateLimitWindowMs: number;
 }
 
 export interface GeminiQuestionInterpreterOptions {
@@ -150,11 +169,16 @@ export interface GeminiQuestionInterpreterOptions {
   readonly maxAttempts?: number;
   readonly maxOutputTokens?: number;
   readonly thinkingLevel?: GeminiThinkingLevelSetting;
+  readonly maxRpm?: number;
+  readonly minIntervalMs?: number;
+  readonly rateLimitWindowMs?: number;
+  readonly rateLimiter?: GeminiRateLimiter;
   readonly retryInitialDelayMs?: number;
   readonly retryMaxDelayMs?: number;
   readonly client?: GeminiClientLike;
   readonly createClient?: (config: GeminiProviderConfig) => GeminiClientLike;
   readonly now?: () => string;
+  readonly nowMs?: () => number;
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   readonly random?: () => number;
 }
@@ -325,6 +349,7 @@ export function readGeminiConfigFromEnv(
     env.GEMINI_THINKING_LEVEL,
     model,
   );
+  const rateLimitCfg = readGeminiRateLimitConfigFromEnv(env);
   return Object.freeze({
     apiKey,
     model,
@@ -333,6 +358,9 @@ export function readGeminiConfigFromEnv(
     maxAttempts,
     maxOutputTokens,
     thinkingLevel,
+    maxRpm: rateLimitCfg.maxRpm,
+    minIntervalMs: rateLimitCfg.minIntervalMs,
+    rateLimitWindowMs: rateLimitCfg.windowMs,
   });
 }
 
@@ -503,7 +531,7 @@ function collectErrorDiagnostics(
   };
 }
 
-function extractRetryAfterMs(err: unknown): number | null {
+function extractRetryAfterMs(err: unknown, nowMs: number = Date.now()): number | null {
   if (!err || typeof err !== 'object') {
     return null;
   }
@@ -529,7 +557,7 @@ function extractRetryAfterMs(err: unknown): number | null {
     }
     const targetMs = Date.parse(rawRetryAfter);
     if (Number.isFinite(targetMs)) {
-      const delta = targetMs - Date.now();
+      const delta = targetMs - nowMs;
       return delta > 0 ? delta : null;
     }
   }
@@ -575,6 +603,7 @@ function mapProviderFailure(
     readonly attempt?: number;
     readonly maxAttempts?: number;
     readonly callerAborted?: boolean;
+    readonly nowMs?: number;
   },
 ): QuestionInterpretationError {
   if (err instanceof QuestionInterpretationError) {
@@ -633,12 +662,14 @@ function mapProviderFailure(
       });
     }
     if (apiStatus === 429) {
+      const retryAfterMs = extractRetryAfterMs(err, meta?.nowMs);
       return new QuestionInterpretationError({
         code: 'provider_rate_limited',
         providerId,
         message: 'Gemini rate limit or quota exceeded.',
         retryable: true,
         httpStatus: 429,
+        ...(retryAfterMs !== null ? { retryAfterMs } : {}),
         details: withAttempt([`HTTP 429: ${safeMsg}`]),
       });
     }
@@ -665,6 +696,16 @@ function mapProviderFailure(
         retryable: false,
         httpStatus: 502,
         details: withAttempt([`model=${configuredModel}`, `HTTP ${apiStatus}: ${safeMsg}`]),
+      });
+    }
+    if (apiStatus === 400) {
+      return new QuestionInterpretationError({
+        code: 'provider_upstream_error',
+        providerId,
+        message: 'Gemini rejected upstream request parameters (HTTP 400).',
+        retryable: false,
+        httpStatus: 502,
+        details: withAttempt([`HTTP 400: ${safeMsg}`]),
       });
     }
     if (apiStatus === 503) {
@@ -767,6 +808,38 @@ function isTransientRetryableFailure(
   return RETRYABLE_PROVIDER_ERROR_CODES.has(mapped.code);
 }
 
+function mapRateLimitRejectionToError(
+  slot: Extract<GeminiRateLimitAcquireResult, { readonly granted: false }>,
+  providerId: string,
+  attemptsSoFar: number,
+  maxAttempts: number,
+): QuestionInterpretationError {
+  const retryAfterMs = Math.max(1_000, slot.retryAfterMs);
+  const retryAfterSec = Math.ceil(retryAfterMs / 1_000);
+  const message =
+    slot.reason === 'upstream_cooldown_active'
+      ? `Gemini upstream Retry-After cooldown is active (${retryAfterSec}s remaining); request aborted without aggressive retry.`
+      : slot.reason === 'rpm_window_exhausted'
+        ? `Global Gemini rate limit (${slot.maxRpm} RPM) reached (${slot.activeInWindow}/${slot.maxRpm} active requests in window); retry after ${retryAfterSec}s.`
+        : `Global Gemini pacing (${slot.maxRpm} RPM) delay exceeds remaining request budget; retry after ${retryAfterSec}s.`;
+  return new QuestionInterpretationError({
+    code: 'provider_rate_limited',
+    providerId,
+    message,
+    retryable: true,
+    httpStatus: 429,
+    retryAfterMs,
+    details: [
+      `rateLimiter=${slot.backend}`,
+      `reason=${slot.reason}`,
+      `maxRpm=${slot.maxRpm}`,
+      `activeInWindow=${slot.activeInWindow}`,
+      `retryAfterMs=${retryAfterMs}`,
+      `attempts=${attemptsSoFar}/${maxAttempts}`,
+    ],
+  });
+}
+
 export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
   readonly providerId = 'gemini' as const;
   private readonly config: GeminiProviderConfig;
@@ -775,8 +848,10 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
   private readonly injectedClient: GeminiClientLike | undefined;
   private readonly createClientFn: (config: GeminiProviderConfig) => GeminiClientLike;
   private readonly nowFn: () => string;
+  private readonly nowMsFn: () => number;
   private readonly sleepFn: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly randomFn: () => number;
+  private readonly rateLimiter: GeminiRateLimiter;
   private cachedClient: GeminiClientLike | null = null;
 
   constructor(options: GeminiQuestionInterpreterOptions = {}) {
@@ -822,6 +897,25 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
       15_000,
     );
 
+    const maxRpm = clampInt(
+      options.maxRpm ?? options.rateLimiter?.maxRpm,
+      DEFAULT_GEMINI_MAX_RPM,
+      MIN_GEMINI_MAX_RPM,
+      MAX_GEMINI_MAX_RPM,
+    );
+    const minIntervalMs = clampInt(
+      options.minIntervalMs ?? options.rateLimiter?.minIntervalMs,
+      DEFAULT_GEMINI_MIN_INTERVAL_MS,
+      0,
+      MAX_GEMINI_MIN_INTERVAL_MS,
+    );
+    const rateLimitWindowMs = clampInt(
+      options.rateLimitWindowMs ?? options.rateLimiter?.windowMs,
+      DEFAULT_GEMINI_RATE_LIMIT_WINDOW_MS,
+      MIN_GEMINI_RATE_LIMIT_WINDOW_MS,
+      MAX_GEMINI_RATE_LIMIT_WINDOW_MS,
+    );
+
     this.config = Object.freeze({
       apiKey,
       model,
@@ -830,6 +924,9 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
       maxAttempts,
       maxOutputTokens,
       thinkingLevel,
+      maxRpm,
+      minIntervalMs,
+      rateLimitWindowMs,
     });
     this.retryInitialDelayMs = retryInitialDelayMs;
     this.retryMaxDelayMs = retryMaxDelayMs;
@@ -837,8 +934,19 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
     this.createClientFn = options.createClient ?? defaultCreateGeminiClient;
     this.nowFn =
       options.now ?? (() => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'));
+    this.nowMsFn = options.nowMs ?? (() => Date.now());
     this.sleepFn = options.sleep ?? defaultAbortableSleep;
     this.randomFn = options.random ?? Math.random;
+    this.rateLimiter =
+      options.rateLimiter ??
+      new InMemoryGeminiRateLimiter({
+        maxRpm,
+        minIntervalMs,
+        windowMs: rateLimitWindowMs,
+        nowMs: this.nowMsFn,
+        sleep: this.sleepFn,
+        random: this.randomFn,
+      });
   }
 
   get model(): string | null {
@@ -866,6 +974,12 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
       model: this.config.model,
       configured: true,
       status: 'ready',
+      rateLimit: Object.freeze({
+        maxRpm: this.rateLimiter.maxRpm,
+        minIntervalMs: this.rateLimiter.minIntervalMs,
+        windowMs: this.rateLimiter.windowMs,
+        backend: this.rateLimiter.backend,
+      }),
     });
   }
 
@@ -889,7 +1003,7 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
     return this.cachedClient;
   }
 
-  private computeRetryDelayMs(attempt: number, err: unknown): number {
+  private computeRetryDelayMs(attempt: number): number {
     const expCap = Math.min(
       this.retryMaxDelayMs,
       Math.round(
@@ -898,13 +1012,7 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
       ),
     );
     const rand = Math.max(0, Math.min(1, this.randomFn()));
-    const baseDelayMs =
-      expCap <= 0 ? 0 : Math.round(expCap * (0.5 + 0.5 * rand));
-    const retryAfterMs = extractRetryAfterMs(err);
-    if (retryAfterMs !== null) {
-      return Math.min(this.retryMaxDelayMs, Math.max(baseDelayMs, retryAfterMs));
-    }
-    return baseDelayMs;
+    return expCap <= 0 ? 0 : Math.round(expCap * (0.5 + 0.5 * rand));
   }
 
   async interpretQuestion(
@@ -938,12 +1046,17 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
         this.providerId,
         this.config.apiKey,
         this.config.model,
-        { attempt: 0, maxAttempts: this.config.maxAttempts, callerAborted: true },
+        {
+          attempt: 0,
+          maxAttempts: this.config.maxAttempts,
+          callerAborted: true,
+          nowMs: this.nowMsFn(),
+        },
       );
     }
 
     const client = this.resolveClient();
-    const startedMs = Date.now();
+    const startedMs = this.nowMsFn();
     const totalDeadlineMs = startedMs + this.config.timeoutMs;
     const minAttemptWindowMs = Math.min(
       250,
@@ -954,10 +1067,80 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
     let currentMaxOutputTokens = this.config.maxOutputTokens;
     let currentThinkingLevel: GeminiThinkingLevelSetting = this.config.thinkingLevel;
     let maxTokensEscalated = false;
+    let lastTransientError: QuestionInterpretationError | null = null;
 
     for (let attempt = 1; attempt <= this.config.maxAttempts; attempt++) {
-      const remainingBudgetMs = totalDeadlineMs - Date.now();
+      const remainingBeforeLimiterMs = totalDeadlineMs - this.nowMsFn();
+      if (remainingBeforeLimiterMs <= 0) {
+        if (lastTransientError && lastTransientError.code !== 'provider_rate_limited') {
+          throw lastTransientError;
+        }
+        throw new QuestionInterpretationError({
+          code: 'provider_timeout',
+          providerId: this.providerId,
+          message: `Gemini question interpretation exceeded total timeout budget (${this.config.timeoutMs} ms).`,
+          retryable: true,
+          httpStatus: 504,
+          details: [
+            `timeoutMs=${this.config.timeoutMs}`,
+            `attempts=${attempt - 1}/${this.config.maxAttempts}`,
+          ],
+        });
+      }
+
+      const maxWaitMs = Math.max(0, remainingBeforeLimiterMs - minAttemptWindowMs);
+      const slot = await this.rateLimiter.acquireSlot({
+        maxWaitMs,
+        signal: request.signal,
+        failFastOnCooldown: true,
+      });
+
+      if (!slot.granted) {
+        if (slot.reason === 'aborted' || request.signal?.aborted) {
+          throw mapProviderFailure(
+            request.signal ? createSignalAbortError(request.signal) : new Error('Aborted'),
+            this.providerId,
+            this.config.apiKey,
+            this.config.model,
+            {
+              attempt: attempt - 1,
+              maxAttempts: this.config.maxAttempts,
+              callerAborted: true,
+              nowMs: this.nowMsFn(),
+            },
+          );
+        }
+
+        // Preserve concrete non-429 upstream errors (e.g. HTTP 503 or 504 from an
+        // earlier attempt) rather than disguising them as RPM rate limiting.
+        if (lastTransientError && lastTransientError.code !== 'provider_rate_limited') {
+          throw new QuestionInterpretationError({
+            code: lastTransientError.code,
+            providerId: lastTransientError.providerId,
+            message: lastTransientError.message,
+            retryable: lastTransientError.retryable,
+            httpStatus: lastTransientError.httpStatus,
+            details: [
+              ...lastTransientError.details,
+              `retryBlockedByRateLimiter=${slot.reason}`,
+            ],
+          });
+        }
+
+        throw mapRateLimitRejectionToError(
+          slot,
+          this.providerId,
+          attempt - 1,
+          this.config.maxAttempts,
+        );
+      }
+
+      const remainingBudgetMs = totalDeadlineMs - this.nowMsFn();
       if (remainingBudgetMs <= 0) {
+        await slot.release?.();
+        if (lastTransientError && lastTransientError.code !== 'provider_rate_limited') {
+          throw lastTransientError;
+        }
         throw new QuestionInterpretationError({
           code: 'provider_timeout',
           providerId: this.providerId,
@@ -1003,19 +1186,24 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
 
       let candidateResponse: GeminiGenerateContentResultLike;
       try {
-        candidateResponse = await raceWithAbortSignal(
-          client.models.generateContent({
-            model: this.config.model,
-            contents: buildQuestionInterpretationUserPrompt(
-              trimmedQuestion,
-              request.referenceTime,
-            ),
-            config: requestConfig,
-          }),
-          attemptSignal,
-        );
+        try {
+          candidateResponse = await raceWithAbortSignal(
+            client.models.generateContent({
+              model: this.config.model,
+              contents: buildQuestionInterpretationUserPrompt(
+                trimmedQuestion,
+                request.referenceTime,
+              ),
+              config: requestConfig,
+            }),
+            attemptSignal,
+          );
+        } finally {
+          await slot.release?.();
+        }
       } catch (err) {
         const callerAborted = Boolean(request.signal?.aborted);
+        const nowMs = this.nowMsFn();
         const mapped = mapProviderFailure(
           err,
           this.providerId,
@@ -1025,8 +1213,68 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
             attempt,
             maxAttempts: this.config.maxAttempts,
             callerAborted,
+            nowMs,
           },
         );
+
+        // HTTP 429 handling: always propagate Retry-After cooldown globally and
+        // never hammer upstream aggressively or truncate long Retry-After delays.
+        if (mapped.code === 'provider_rate_limited') {
+          const explicitRetryAfterMs =
+            extractRetryAfterMs(err, nowMs) ?? mapped.retryAfterMs ?? null;
+          const cooldownMs = Math.min(
+            MAX_GEMINI_COOLDOWN_MS,
+            Math.max(
+              explicitRetryAfterMs ?? DEFAULT_GEMINI_COOLDOWN_FALLBACK_MS,
+              this.rateLimiter.minIntervalMs,
+            ),
+          );
+          await this.rateLimiter.recordUpstreamRateLimitCooldown(cooldownMs);
+
+          const remainingBeforeSleepMs = totalDeadlineMs - this.nowMsFn();
+          const canRetry429 =
+            !callerAborted &&
+            attempt < this.config.maxAttempts &&
+            explicitRetryAfterMs !== null &&
+            remainingBeforeSleepMs >
+              Math.max(this.computeRetryDelayMs(attempt), explicitRetryAfterMs) +
+                minAttemptWindowMs;
+
+          if (!canRetry429) {
+            const effectiveRetryAfterMs = explicitRetryAfterMs ?? cooldownMs;
+            throw new QuestionInterpretationError({
+              code: 'provider_rate_limited',
+              providerId: this.providerId,
+              message: mapped.message,
+              retryable: true,
+              httpStatus: 429,
+              retryAfterMs: effectiveRetryAfterMs,
+              details: [...mapped.details, `cooldownMs=${cooldownMs}`],
+            });
+          }
+
+          const delay429Ms = Math.max(
+            this.computeRetryDelayMs(attempt),
+            explicitRetryAfterMs,
+          );
+          try {
+            await this.sleepFn(delay429Ms, request.signal);
+          } catch (sleepErr) {
+            throw mapProviderFailure(
+              sleepErr,
+              this.providerId,
+              this.config.apiKey,
+              this.config.model,
+              {
+                attempt,
+                maxAttempts: this.config.maxAttempts,
+                callerAborted: Boolean(request.signal?.aborted),
+                nowMs: this.nowMsFn(),
+              },
+            );
+          }
+          continue;
+        }
 
         const canRetry =
           attempt < this.config.maxAttempts &&
@@ -1036,8 +1284,10 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
           throw mapped;
         }
 
-        const delayMs = this.computeRetryDelayMs(attempt, err);
-        const remainingBeforeSleepMs = totalDeadlineMs - Date.now();
+        lastTransientError = mapped;
+
+        const delayMs = this.computeRetryDelayMs(attempt);
+        const remainingBeforeSleepMs = totalDeadlineMs - this.nowMsFn();
         if (remainingBeforeSleepMs <= 0) {
           if (mapped.code === 'provider_timeout') {
             throw mapped;
@@ -1070,11 +1320,12 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
               attempt,
               maxAttempts: this.config.maxAttempts,
               callerAborted: Boolean(request.signal?.aborted),
+              nowMs: this.nowMsFn(),
             },
           );
         }
 
-        if (totalDeadlineMs - Date.now() <= 0) {
+        if (totalDeadlineMs - this.nowMsFn() <= 0) {
           throw mapped.code === 'provider_timeout'
             ? mapped
             : new QuestionInterpretationError({
@@ -1121,7 +1372,7 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
             currentThinkingLevel === 'default');
         const hasEscalationHeadroom =
           nextMaxOutputTokens > currentMaxOutputTokens || canLowerThinking;
-        const remainingForRetryMs = totalDeadlineMs - Date.now();
+        const remainingForRetryMs = totalDeadlineMs - this.nowMsFn();
 
         if (
           !maxTokensEscalated &&
@@ -1189,7 +1440,7 @@ export class GeminiQuestionInterpreter implements QuestionInterpreterProvider {
       });
     }
 
-    const latencyMs = Math.max(0, Date.now() - startedMs);
+    const latencyMs = Math.max(0, this.nowMsFn() - startedMs);
 
     const rawText = typeof rawResponse.text === 'string' ? rawResponse.text.trim() : '';
     if (!rawText) {
@@ -1278,6 +1529,18 @@ export function createGeminiQuestionInterpreterFromEnv(
     maxAttempts: overrides.maxAttempts ?? envConfig.maxAttempts,
     maxOutputTokens: overrides.maxOutputTokens ?? envConfig.maxOutputTokens,
     thinkingLevel: overrides.thinkingLevel ?? envConfig.thinkingLevel,
+    maxRpm: overrides.maxRpm ?? overrides.rateLimiter?.maxRpm ?? envConfig.maxRpm,
+    minIntervalMs:
+      overrides.minIntervalMs ??
+      overrides.rateLimiter?.minIntervalMs ??
+      envConfig.minIntervalMs,
+    rateLimitWindowMs:
+      overrides.rateLimitWindowMs ??
+      overrides.rateLimiter?.windowMs ??
+      envConfig.rateLimitWindowMs,
+    ...(overrides.rateLimiter !== undefined
+      ? { rateLimiter: overrides.rateLimiter }
+      : {}),
     ...(explicitAttemptOverride !== undefined
       ? { attemptTimeoutMs: explicitAttemptOverride }
       : {}),
@@ -1292,6 +1555,7 @@ export function createGeminiQuestionInterpreterFromEnv(
       ? { createClient: overrides.createClient }
       : {}),
     ...(overrides.now !== undefined ? { now: overrides.now } : {}),
+    ...(overrides.nowMs !== undefined ? { nowMs: overrides.nowMs } : {}),
     ...(overrides.sleep !== undefined ? { sleep: overrides.sleep } : {}),
     ...(overrides.random !== undefined ? { random: overrides.random } : {}),
   });

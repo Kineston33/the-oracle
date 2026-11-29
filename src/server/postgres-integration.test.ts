@@ -41,6 +41,7 @@ import {
   MigrationTargetSecurityError,
   PRODUCTION_CONFIRMATION_PHRASE,
   PRODUCTION_MIGRATION_ROLE,
+  PostgresGeminiRateLimiter,
   PostgresPublicationRegistry,
   RuntimeRoleSecurityError,
   defaultNeonBranchResolver,
@@ -3787,5 +3788,267 @@ describe('Real PostgreSQL 16+ Integration Suite — Official Publication Protoco
     } finally {
       await running.close();
     }
+  });
+
+  it('21. applies 0002_gemini_rate_limiter.sql with oracle_migrator ownership, preserves §2.5 zero-violation audit, and enforces cross-instance RPM + spacing + cooldown via oracle_app', async () => {
+    // 1. Audit §2.5 remains 100% compliant (zero violations) and verifyRuntimeDatabaseRole(oracle_app) passes
+    const audit = await runLedgerSecurityAudit(adminPool);
+    expect(audit.compliant).toBe(true);
+    expect(audit.roleMembershipRows).toEqual([]);
+    expect(audit.privilegeViolationRows).toEqual([]);
+    await expect(verifyRuntimeDatabaseRole(appPool)).resolves.not.toThrow();
+
+    // 2. Verify schema, table, and SECURITY DEFINER function ownership & least-privilege grants
+    const schemaOwnerRes = await adminPool.query<{ owner_name: string }>(`
+      SELECT pg_catalog.pg_get_userbyid(nspowner)::text AS owner_name
+      FROM pg_catalog.pg_namespace
+      WHERE nspname = 'oracle_runtime'
+    `);
+    expect(schemaOwnerRes.rows[0]?.owner_name).toBe('oracle_migrator');
+
+    const tableInfoRes = await adminPool.query<{
+      tableowner: string;
+      app_can_select: boolean;
+      app_can_insert: boolean;
+      app_can_update: boolean;
+      app_can_delete: boolean;
+    }>(`
+      SELECT
+        t.tableowner::text AS tableowner,
+        pg_catalog.has_table_privilege('oracle_app', 'oracle_runtime.gemini_rate_limits', 'SELECT') AS app_can_select,
+        pg_catalog.has_table_privilege('oracle_app', 'oracle_runtime.gemini_rate_limits', 'INSERT') AS app_can_insert,
+        pg_catalog.has_table_privilege('oracle_app', 'oracle_runtime.gemini_rate_limits', 'UPDATE') AS app_can_update,
+        pg_catalog.has_table_privilege('oracle_app', 'oracle_runtime.gemini_rate_limits', 'DELETE') AS app_can_delete
+      FROM pg_catalog.pg_tables t
+      WHERE t.schemaname = 'oracle_runtime'
+        AND t.tablename = 'gemini_rate_limits'
+    `);
+    expect(tableInfoRes.rows[0]).toEqual({
+      tableowner: 'oracle_migrator',
+      app_can_select: false,
+      app_can_insert: false,
+      app_can_update: false,
+      app_can_delete: false,
+    });
+
+    const procInfoRes = await adminPool.query<{
+      proname: string;
+      owner_name: string;
+      prosecdef: boolean;
+      proconfig: string[] | null;
+      app_can_exec: boolean;
+      public_can_exec: boolean;
+    }>(`
+      SELECT
+        p.proname::text AS proname,
+        pg_catalog.pg_get_userbyid(p.proowner)::text AS owner_name,
+        p.prosecdef,
+        p.proconfig,
+        pg_catalog.has_function_privilege('oracle_app', p.oid, 'EXECUTE') AS app_can_exec,
+        pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS public_can_exec
+      FROM pg_catalog.pg_proc p
+      JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'oracle_runtime'
+      ORDER BY p.proname
+    `);
+    expect(procInfoRes.rows).toHaveLength(2);
+    for (const row of procInfoRes.rows) {
+      expect(row.owner_name).toBe('oracle_migrator');
+      expect(row.prosecdef).toBe(true);
+      expect(row.proconfig).toContain('search_path=pg_catalog, pg_temp');
+      expect(row.app_can_exec).toBe(true);
+      expect(row.public_can_exec).toBe(false);
+    }
+
+    // 3. Cross-instance RPM + cooldown enforcement across two separate PostgresGeminiRateLimiter instances (PgBouncer -pooler safe)
+    const limiterA = new PostgresGeminiRateLimiter({
+      pool: appPool,
+      maxRpm: 2,
+      minIntervalMs: 0,
+      windowMs: 60_000,
+      bucketKey: 'pg-test-cross-inst',
+      isPooledConnection: true,
+    });
+    const limiterB = new PostgresGeminiRateLimiter({
+      pool: appPool,
+      maxRpm: 2,
+      minIntervalMs: 0,
+      windowMs: 60_000,
+      bucketKey: 'pg-test-cross-inst',
+      isPooledConnection: true,
+    });
+
+    const s1 = await limiterA.acquireSlot({ maxWaitMs: 0 });
+    expect(s1).toMatchObject({
+      granted: true,
+      activeInWindow: 1,
+      maxRpm: 2,
+      backend: 'postgres-table',
+    });
+
+    const s2 = await limiterB.acquireSlot({ maxWaitMs: 0 });
+    expect(s2).toMatchObject({
+      granted: true,
+      activeInWindow: 2,
+      maxRpm: 2,
+      backend: 'postgres-table',
+    });
+
+    const s3Rejected = await limiterA.acquireSlot({ maxWaitMs: 0 });
+    expect(s3Rejected.granted).toBe(false);
+    if (!s3Rejected.granted) {
+      expect(s3Rejected.backend).toBe('postgres-table');
+      expect(s3Rejected.reason).toBe('rpm_window_exhausted');
+      expect(s3Rejected.retryAfterMs).toBeGreaterThan(1_000);
+    }
+
+    // Record upstream 429 cooldown (75s > 60s rolling window) from instance B -> instance A sees cooldown immediately
+    await limiterB.recordUpstreamRateLimitCooldown(75_000);
+    const s4Cooldown = await limiterA.acquireSlot({
+      maxWaitMs: 0,
+      failFastOnCooldown: true,
+    });
+    expect(s4Cooldown.granted).toBe(false);
+    if (!s4Cooldown.granted) {
+      expect(s4Cooldown.backend).toBe('postgres-table');
+      expect(s4Cooldown.reason).toBe('upstream_cooldown_active');
+      expect(s4Cooldown.retryAfterMs).toBeGreaterThanOrEqual(70_000);
+    }
+
+    // Even when 1 RPM slot is still free (maxRpm=3), an active cooldown blocks cross-instance requests!
+    const limiterC = new PostgresGeminiRateLimiter({
+      pool: appPool,
+      maxRpm: 3,
+      minIntervalMs: 0,
+      windowMs: 60_000,
+      bucketKey: 'pg-test-cross-inst',
+      isPooledConnection: true,
+    });
+    const s5FreeSlotBlockedByCooldown = await limiterC.acquireSlot({
+      maxWaitMs: 30_000,
+      failFastOnCooldown: true,
+    });
+    expect(s5FreeSlotBlockedByCooldown.granted).toBe(false);
+    if (!s5FreeSlotBlockedByCooldown.granted) {
+      expect(s5FreeSlotBlockedByCooldown.backend).toBe('postgres-table');
+      expect(s5FreeSlotBlockedByCooldown.reason).toBe('upstream_cooldown_active');
+      expect(s5FreeSlotBlockedByCooldown.retryAfterMs).toBeGreaterThanOrEqual(70_000);
+    }
+
+    // 4. Cross-instance minimum spacing enforcement
+    const spacingA = new PostgresGeminiRateLimiter({
+      pool: appPool,
+      maxRpm: 10,
+      minIntervalMs: 5_000,
+      windowMs: 60_000,
+      bucketKey: 'pg-test-spacing',
+      isPooledConnection: true,
+    });
+    const spacingB = new PostgresGeminiRateLimiter({
+      pool: appPool,
+      maxRpm: 10,
+      minIntervalMs: 5_000,
+      windowMs: 60_000,
+      bucketKey: 'pg-test-spacing',
+      isPooledConnection: true,
+    });
+    const sp1 = await spacingA.acquireSlot({ maxWaitMs: 0 });
+    expect(sp1).toMatchObject({ granted: true, backend: 'postgres-table' });
+    const sp2 = await spacingB.acquireSlot({ maxWaitMs: 0 });
+    expect(sp2.granted).toBe(false);
+    if (!sp2.granted) {
+      expect(sp2.backend).toBe('postgres-table');
+      expect(sp2.reason).toBe('min_interval_exceeds_budget');
+      expect(sp2.retryAfterMs).toBeGreaterThanOrEqual(3_500);
+    }
+  });
+
+  it('22. degrades gracefully to Tier-2 fallback when oracle_runtime is absent and skips session advisory locks on PgBouncer -pooler connections', async () => {
+    const createPre0002ProxyPool = () => {
+      const executedSql: string[] = [];
+      const proxyPool = {
+        options: {},
+        query: async (sql: string, params?: unknown[]) => {
+          executedSql.push(sql);
+          if (sql.includes('oracle_runtime.')) {
+            throw Object.assign(
+              new Error('schema "oracle_runtime" does not exist'),
+              { code: '3F000' },
+            );
+          }
+          return appPool.query(sql, params);
+        },
+        connect: async () => {
+          const realClient = await appPool.connect();
+          return {
+            query: async (sql: string, params?: unknown[]) => {
+              executedSql.push(sql);
+              if (sql.includes('oracle_runtime.')) {
+                throw Object.assign(
+                  new Error('schema "oracle_runtime" does not exist'),
+                  { code: '3F000' },
+                );
+              }
+              return realClient.query(sql, params);
+            },
+            release: () => realClient.release(),
+          };
+        },
+      } as unknown as pg.Pool;
+      return { proxyPool, executedSql };
+    };
+
+    // Subcase A: Pooled (-pooler / PgBouncer) connection -> NEVER executes session advisory locks
+    const pooledProxy = createPre0002ProxyPool();
+    const pooledFallback = new PostgresGeminiRateLimiter({
+      pool: pooledProxy.proxyPool,
+      maxRpm: 1,
+      minIntervalMs: 0,
+      windowMs: 60_000,
+      bucketKey: 'tier2-pooled-bucket',
+      isPooledConnection: true,
+    });
+    const pf1 = await pooledFallback.acquireSlot({ maxWaitMs: 0 });
+    expect(pf1).toMatchObject({
+      granted: true,
+      backend: 'in-memory',
+    });
+    const pf2 = await pooledFallback.acquireSlot({ maxWaitMs: 0 });
+    expect(pf2.granted).toBe(false);
+    if (!pf2.granted) {
+      expect(pf2.backend).toBe('in-memory');
+      expect(pf2.reason).toBe('rpm_window_exhausted');
+    }
+    expect(
+      pooledProxy.executedSql.some(
+        (s) =>
+          s.includes('pg_try_advisory_lock') || s.includes('pg_advisory_unlock'),
+      ),
+    ).toBe(false);
+
+    // Subcase B: Direct (non-pooled) connection -> acquires & releases real PostgreSQL pg_try_advisory_lock / pg_advisory_unlock
+    const directProxy = createPre0002ProxyPool();
+    const directFallback = new PostgresGeminiRateLimiter({
+      pool: directProxy.proxyPool,
+      maxRpm: 1,
+      minIntervalMs: 0,
+      windowMs: 60_000,
+      bucketKey: 'tier2-direct-bucket',
+      isPooledConnection: false,
+    });
+    const df1 = await directFallback.acquireSlot({ maxWaitMs: 0 });
+    expect(df1).toMatchObject({
+      granted: true,
+      backend: 'postgres-advisory',
+    });
+    if (df1.granted && df1.release) {
+      await df1.release();
+    }
+    expect(
+      directProxy.executedSql.some((s) => s.includes('pg_try_advisory_lock')),
+    ).toBe(true);
+    expect(
+      directProxy.executedSql.some((s) => s.includes('pg_advisory_unlock')),
+    ).toBe(true);
   });
 });

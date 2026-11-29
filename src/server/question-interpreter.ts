@@ -193,6 +193,12 @@ export interface QuestionInterpretationProviderMetadata {
   readonly configured: boolean;
   readonly status: 'ready' | 'unconfigured';
   readonly reason?: string;
+  readonly rateLimit?: {
+    readonly maxRpm: number;
+    readonly minIntervalMs: number;
+    readonly windowMs: number;
+    readonly backend: string;
+  };
 }
 
 export interface QuestionInterpreterProvider {
@@ -224,6 +230,7 @@ export class QuestionInterpretationError extends Error {
   readonly providerId: string;
   readonly retryable: boolean;
   readonly httpStatus: number;
+  readonly retryAfterMs?: number;
   readonly details: readonly string[];
 
   constructor(options: {
@@ -232,6 +239,7 @@ export class QuestionInterpretationError extends Error {
     readonly message: string;
     readonly retryable: boolean;
     readonly httpStatus: number;
+    readonly retryAfterMs?: number;
     readonly details?: readonly string[];
   }) {
     super(options.message);
@@ -240,6 +248,9 @@ export class QuestionInterpretationError extends Error {
     this.providerId = options.providerId;
     this.retryable = options.retryable;
     this.httpStatus = options.httpStatus;
+    if (options.retryAfterMs !== undefined) {
+      this.retryAfterMs = options.retryAfterMs;
+    }
     this.details = Object.freeze([...(options.details ?? [])]);
   }
 }

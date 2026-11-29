@@ -107,6 +107,7 @@ export interface ForecastServiceDeps {
 export interface ForecastHttpResponsePayload {
   readonly statusCode: number;
   readonly body: Record<string, unknown>;
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 const ALLOWED_REQUEST_KEYS: ReadonlySet<string> = new Set([
@@ -808,12 +809,24 @@ export async function executeForecastApiRequest(
     });
   } catch (err) {
     if (err instanceof QuestionInterpretationError) {
+      const retryAfterMs =
+        err.httpStatus === 429 && err.retryAfterMs !== undefined
+          ? Math.max(1_000, Math.ceil(err.retryAfterMs))
+          : undefined;
       return {
         statusCode: err.httpStatus,
+        ...(retryAfterMs !== undefined
+          ? {
+              headers: {
+                'Retry-After': String(Math.max(1, Math.ceil(retryAfterMs / 1_000))),
+              },
+            }
+          : {}),
         body: {
           outcomeKind: 'provider-failure',
           error: err.code,
           retryable: err.retryable,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
           message: redactProviderSecrets(err.message),
           details: err.details.map((d) => redactProviderSecrets(d)),
           aiInterpretation: {
