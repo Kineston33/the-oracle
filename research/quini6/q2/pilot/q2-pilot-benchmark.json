@@ -1,0 +1,55 @@
+{
+  "schemaVersion": "quini6-q2-v1.0.3",
+  "protocolVersion": "v1.0.3",
+  "generatedAt": "2026-11-30T21:01:45.790Z",
+  "runMode": "PILOT_TECHNICAL_BENCHMARK_ONLY",
+  "confirmatory": false,
+  "historicalConfirmatoryExecuted": false,
+  "verdict": "ANALISIS_NO_CONFIRMATORIO",
+  "predictionGenerated": false,
+  "numberRecommendationsGenerated": false,
+  "liveExternalHttpFetchesDuringRun": 0,
+  "pilotNotice": "Piloto técnico reproducible sobre secuencias sintéticas N=1.683 únicamente para validar entradas Q0 y medir coste computacional. NO se ejecutó inferencia confirmatoria contra el histórico y NO constituye resultado Q2.",
+  "q0IntegrityVerified": {
+    "manifestSha256": "cc2eeb7460f088c5df725525fd94554f1a7c981cde830c650fafb1d07e5ad676",
+    "normalizedDatasetSha256": "87d7e2d2d34df8fed4acaa004971e544654d5796489f8ca5d202110aaf5359db",
+    "rawCsvSha256Observed": "d8fd4dd5cbb5a12f0f541f21f1e4a6a51d2a38e3d172bf28084ac0ed122034be",
+    "q0AuditSha256": "04870c87ae4d9f0db0e14e3b7c60934cc398c517cda335c3b7d9735038804cd7",
+    "totalDraws": 1683,
+    "drawIdSpan": {
+      "min": 1748,
+      "max": 3430
+    },
+    "dateSpan": {
+      "min": "2010-07-11",
+      "max": "2026-11-29"
+    },
+    "sensitivityPrecheckStatus": "NO_EJECUTABLE"
+  },
+  "pilotConfig": {
+    "drawLengthPerSyntheticSeries": 1683,
+    "pilotMcReplicatesPerFamily": 120,
+    "pilotNullCalibrationDraws": 80,
+    "pilotPowerReplicatesPerScenario": 40,
+    "pilotSeed": "quini6-q2-v1.0.0:pilot"
+  },
+  "measuredTimingsMs": {
+    "q0LoadAndValidationMs": 97.501405,
+    "familyAPilotTotalMs": 136.245794,
+    "familyAMsPerReplicate": 1.1353816166666666,
+    "familyBPilotTotalMs": 190.02852099999996,
+    "familyBMsPerReplicate": 1.583571008333333,
+    "calibrationAndPowerPilotMs": 1964.5458360000002,
+    "totalPilotRuntimeMs": 2389.319252
+  },
+  "projectedFullRunEstimate": {
+    "fullMcReplicates8ContrastsTotal": 160000,
+    "fullCalibrationNullDatasetsTotal": 16000,
+    "fullPowerReplicates15ScenariosTotal": 15000,
+    "estimatedPrimary8x20kSeconds": 217.51620999999997,
+    "estimatedSection7CalibrationAndPowerSeconds": 257.64312342499994,
+    "estimatedTotalFullRunSeconds": 475.1593334249999,
+    "estimatedTotalFullRunMinutes": 7.919322223749998,
+    "hardwareNote": "Medición monohilo en Node.js v22.22.3 (linux/x64) dentro del sandbox."
+  }
+}
