@@ -16,7 +16,8 @@
 export const QUINI6_BALL_MIN = 0;
 export const QUINI6_BALL_MAX = 45;
 export const QUINI6_BALLS_PER_MODALITY = 6;
-export const QUINI6_SCHEMA_VERSION = 'quini6-q0-v1.0.0';
+export const QUINI6_PREMIO_EXTRA_MULTISET_SIZE = 18;
+export const QUINI6_SCHEMA_VERSION = 'quini6-q0-v1.1.0';
 
 export const QUINI6_CANONICAL_MODALITIES = [
   'tradicional',
@@ -35,6 +36,23 @@ export const QUINI6_MODALITY_LABELS: Record<CanonicalModality, string> = {
 };
 
 export const QUINI6_EXCLUDED_MODALITIES = ['pozo_extra', 'premio_extra'] as const;
+
+export const QUINI6_CONTRAST_TIERS = [
+  'official_primary',
+  'official_partial',
+  'secondary_archive',
+] as const;
+
+export type ContrastTier = (typeof QUINI6_CONTRAST_TIERS)[number];
+
+export const QUINI6_REPRODUCIBILITY_STATUSES = [
+  'reproducible_wayback',
+  'reproducible_live_html',
+  'reproducible_live_pdf_text_only_binary_unhashed',
+  'non_reproducible_origin_unreachable',
+] as const;
+
+export type ReproducibilityStatus = (typeof QUINI6_REPRODUCIBILITY_STATUSES)[number];
 
 export const EXPECTED_CSV_HEADER = [
   'sorteo',
@@ -212,12 +230,37 @@ export interface UpstreamParitySpec {
   top10ByModality: Record<CanonicalModality, Array<{ ball: number; count: number }>>;
 }
 
-export type ContrastTier = 'official_primary' | 'official_partial' | 'secondary_archive';
-
 export interface ContrastCorroboration {
   label: string;
   url: string;
+  consultedAt?: string;
   note: string;
+}
+
+export interface ContrastEvidenceHash {
+  kind: 'extracted_text_sha256' | 'none_unavailable_in_sandbox';
+  sha256: string | null;
+  binarySha256: string | null;
+  binarySha256Status:
+    | 'unavailable_in_sandbox_egress_blocked'
+    | 'not_applicable_html_not_mirrored'
+    | 'unavailable_origin_unreachable';
+  evidenceArtifactPath?: string | null;
+  note: string;
+}
+
+export interface PdfEvidenceMetadata {
+  fileName: string;
+  originalUrl: string;
+  pageNumber: number;
+  totalPagesObserved: number;
+  section: string;
+  archiveTimestamp?: string | null;
+  archiveCaptureUrl?: string | null;
+  signatories: string[];
+  originalPdfBinarySha256: string | null;
+  binarySha256Status: 'unavailable_in_sandbox_egress_blocked';
+  extractedTextSha256: string | null;
 }
 
 export interface ContrastRecord {
@@ -226,17 +269,158 @@ export interface ContrastRecord {
   tier: ContrastTier;
   sourceKind: string;
   sourceUrl: string;
+  originalUrl: string;
+  consultedAt: string;
+  extractionMethod: string;
+  documentLocation: string;
+  reproducibilityStatus: ReproducibilityStatus;
+  structuredTranscriptionRef: string;
   archiveTimestamp?: string | null;
+  archiveCaptureUrl?: string | null;
+  evidenceHash: ContrastEvidenceHash;
+  pdfMetadata?: PdfEvidenceMetadata;
   modalities: Partial<Record<CanonicalModality, number[]>>;
   premioExtraMultiset?: number[];
   corroborations?: ContrastCorroboration[];
   notes?: string;
 }
 
+export type DocumentaryConflictStatus =
+  | 'resolved_in_content_pending_binary_pdf_sha256'
+  | 'resolved_with_binary_hash'
+  | 'unresolved';
+
+export type DocumentaryCertaintyLevel =
+  | 'high_cryptographically_verified'
+  | 'medium_high_textual_extract_and_multiset_verified_binary_unhashed'
+  | 'low_unresolved';
+
+export interface DocumentaryConflictSpec {
+  conflictId: string;
+  drawId: number;
+  date: string;
+  modality: CanonicalModality;
+  status: DocumentaryConflictStatus;
+  certaintyLevel: DocumentaryCertaintyLevel;
+  csvNumbers: number[];
+  authoritativeExtractNumbers: number[];
+  contradictoryNoticeNumbers: number[];
+  premioExtraMultiset: number[];
+  authoritativeSource: {
+    label: string;
+    fileName: string;
+    originalUrl: string;
+    archiveTimestamp?: string | null;
+    archiveCaptureUrl?: string | null;
+    pageNumber: number;
+    totalPagesObserved: number;
+    section: string;
+    consultedAt: string;
+    extractionMethod: string;
+    signatories: string[];
+    originalPdfBinarySha256: string | null;
+    binarySha256Status: 'unavailable_in_sandbox_egress_blocked';
+    evidenceArtifactPath: string;
+    extractedTextSha256: string;
+  };
+  contradictorySource: {
+    label: string;
+    url: string;
+    publishedDate: string;
+    sitemapLastModified?: string;
+    consultedAt: string;
+    erroneousValue: number;
+    expectedValue: number;
+    evidenceArtifactPath: string;
+    extractedTextSha256: string;
+    note: string;
+  };
+  independentCorroborations: ContrastCorroboration[];
+  resolutionRationale: string;
+  openLimitation: string;
+}
+
+export interface DocumentaryConflictVerificationResult {
+  conflictId: string;
+  drawId: number;
+  date: string;
+  modality: CanonicalModality;
+  declaredStatus: DocumentaryConflictStatus;
+  verifiedStatus: DocumentaryConflictStatus;
+  certaintyLevel: DocumentaryCertaintyLevel;
+  csvNumbers: number[];
+  authoritativeExtractNumbers: number[];
+  contradictoryNoticeNumbers: number[];
+  premioExtraSupportsAuthoritativeExtract: boolean;
+  authoritativeTextVerified: boolean;
+  authoritativeTextSha256Observed: string | null;
+  authoritativeTextSha256Expected: string;
+  contradictoryNoticeVerified: boolean;
+  contradictoryNoticeSha256Observed: string | null;
+  contradictoryNoticeSha256Expected: string;
+  originalPdfBinarySha256: string | null;
+  pageNumber: number;
+  fileName: string;
+  originalUrl: string;
+  archiveCaptureUrl: string | null;
+  contradictoryUrl: string;
+  verificationErrors: string[];
+  openLimitation: string;
+  resolutionRationale: string;
+}
+
 export interface ContrastCorpus {
   schemaVersion: string;
   description: string;
   records: ContrastRecord[];
+  documentaryConflicts?: DocumentaryConflictSpec[];
+}
+
+export type ContrastValidationErrorCode =
+  | 'invalid_tier'
+  | 'empty_or_invalid_url'
+  | 'invalid_iso_date'
+  | 'invalid_reproducibility_status'
+  | 'missing_provenance_field'
+  | 'missing_archive_metadata'
+  | 'missing_pdf_metadata'
+  | 'empty_modalities'
+  | 'unknown_modality'
+  | 'invalid_modality_ball_count'
+  | 'ball_out_of_range'
+  | 'duplicate_ball_in_modality'
+  | 'invalid_premio_extra_count'
+  | 'premio_extra_out_of_range'
+  | 'premio_extra_multiplicity_exceeded'
+  | 'premio_extra_self_inconsistent'
+  | 'inconsistent_corpus_draw_date'
+  | 'inconsistent_corpus_draw_modality'
+  | 'non_monotonic_corpus_date'
+  | 'duplicate_evidence_record';
+
+export interface ContrastValidationError {
+  code: ContrastValidationErrorCode;
+  recordIndex: number;
+  drawId?: number;
+  field: string;
+  message: string;
+}
+
+export interface ContrastCorpusValidationReport {
+  valid: boolean;
+  recordsValidated: number;
+  uniqueDrawsInCorpus: number;
+  yearsInCorpus: number[];
+  byTierCounts: Record<ContrastTier, number>;
+  totalModalityEntries: number;
+  totalPremioExtraEntries: number;
+  reproducibilityBreakdown: Record<ReproducibilityStatus, number>;
+  waybackCapturesDocumented: number;
+  pdfRecordsDocumented: number;
+  pdfRecordsWithBinarySha256: number;
+  recordsWithPreservedLocalTextHash: number;
+  nonReproducibleRecords: number;
+  errors: ContrastValidationError[];
 }
 
 export interface ContrastMismatch {
@@ -249,27 +433,29 @@ export interface ContrastMismatch {
 }
 
 export interface ContrastSummary {
+  comparisonScope: 'static_local_corpus_vs_csv';
+  offlineStaticCorpusComparisonOnly: boolean;
+  liveExternalHttpFetchesDuringRun: number;
+  corpusSha256: string | null;
   totalRecordsChecked: number;
   uniqueDrawsVerified: number;
+  sampleCoveragePercent: number;
   yearsCovered: number[];
-  officialEditorialDiscrepanciesDocumented: Array<{
-    drawId: number;
-    date: string;
-    description: string;
-    signedExtractoUrl: string;
-    erroneousNoticeUrl: string;
-  }>;
+  corpusValidation: ContrastCorpusValidationReport;
+  documentaryConflicts: DocumentaryConflictVerificationResult[];
   byTier: Record<
     ContrastTier,
     {
       recordsChecked: number;
       modalityComparisons: number;
       premioExtraMultisetsChecked: number;
-      mismatches: number;
+      corpusVsDatasetMismatches: number;
     }
   >;
+  reproducibilitySummary: Record<ReproducibilityStatus, number>;
   totalModalityComparisons: number;
   totalPremioExtraMultisetsChecked: number;
+  corpusVsDatasetMismatchesCount: number;
   mismatches: ContrastMismatch[];
 }
 
@@ -292,6 +478,9 @@ export interface AuditCheckCounts {
   missingDrawIdsTotal: number;
   unexpectedWeekdays: number;
   multiDayScheduleGaps: number;
+  contrastCorpusValidationErrors: number;
+  corpusVsDatasetMismatches: number;
+  unresolvedDocumentaryConflicts: number;
 }
 
 export interface ParityCheckReport {

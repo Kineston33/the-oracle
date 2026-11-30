@@ -33,10 +33,16 @@ export async function runQ0Pipeline(repoRoot?: string) {
   const sourceSha256 = createHash('sha256').update(csvBuffer).digest('hex');
 
   const manifestRaw = JSON.parse(await readFile(manifestPath, 'utf8')) as ManifestWithParity;
-  const contrastCorpus = JSON.parse(await readFile(contrastPath, 'utf8')) as ContrastCorpus;
+  const contrastBuffer = await readFile(contrastPath);
+  const contrastSha256 = createHash('sha256').update(contrastBuffer).digest('hex');
+  const contrastCorpus = JSON.parse(contrastBuffer.toString('utf8')) as ContrastCorpus;
 
   const normalization = normalizeQuini6Csv(csvText, sourceSha256);
-  const contrastSummary = verifyContrastCorpus(normalization.dataset.draws, contrastCorpus);
+  const contrastSummary = await verifyContrastCorpus(normalization.dataset.draws, contrastCorpus, {
+    repoRoot: root,
+    corpusSha256: contrastSha256,
+  });
+
   const auditReport = auditQuini6Dataset(normalization, {
     sourcePath: 'research/quini6/raw/quini6.csv',
     sourceBytes: csvBuffer.byteLength,
@@ -69,10 +75,13 @@ const isDirectExecution =
 
 if (isDirectExecution) {
   const { auditReport, paths } = await runQ0Pipeline();
+  const c = auditReport.contrast;
   console.log(
-    `[Q0] Verdict: ${auditReport.verdict} | integrityClean=${String(auditReport.integrityClean)} | draws=${auditReport.summary.normalizedDraws} | fatalErrors=${auditReport.fatalErrorCount} | contrastChecked=${auditReport.contrast?.totalRecordsChecked ?? 0} | contrastMismatches=${auditReport.contrast?.mismatches.length ?? 0}`,
+    `[Q0] Verdict: ${auditReport.verdict} | integrityClean=${String(auditReport.integrityClean)} | draws=${auditReport.summary.normalizedDraws} | fatalErrors=${auditReport.fatalErrorCount} | staticCorpusRecords=${c?.totalRecordsChecked ?? 0} | corpusValidationErrors=${c?.corpusValidation.errors.length ?? 0} | corpus-vs-dataset mismatches=${c?.corpusVsDatasetMismatchesCount ?? 0} | liveExternalHttpFetchesDuringRun=${c?.liveExternalHttpFetchesDuringRun ?? 0}`,
   );
-  console.log(`[Q0] Outputs written:\n  - ${paths.normalizedOutPath}\n  - ${paths.auditJsonOutPath}\n  - ${paths.auditMdOutPath}`);
+  console.log(
+    `[Q0] Outputs written:\n  - ${paths.normalizedOutPath}\n  - ${paths.auditJsonOutPath}\n  - ${paths.auditMdOutPath}`,
+  );
   if (!auditReport.integrityClean) {
     process.exit(1);
   }

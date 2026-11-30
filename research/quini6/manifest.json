@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "quini6-q0-manifest-v1.0.0",
+  "schemaVersion": "quini6-q0-manifest-v1.1.0",
   "dataset": "quini6",
   "game": "Quini 6 (Caja de Asistencia Social — Lotería de Santa Fe, Argentina)",
   "retrievedAt": "2026-11-30",
@@ -33,6 +33,35 @@
     "auditJson": "research/quini6/audit/q0-audit-report.json",
     "auditMarkdown": "research/quini6/audit/Q0-AUDIT-REPORT.md"
   },
+  "contrastCorpusMetadata": {
+    "path": "research/quini6/contrast/contrast-corpus.json",
+    "schemaVersion": "quini6-q0-contrast-v1.1.0",
+    "bytes": 201561,
+    "sha256": "1f0adf2cc57977f3c4a54f57a0203d213822cd83bb1bacb5e5a3e9479068b95e",
+    "recordCount": 91,
+    "uniqueDraws": 89,
+    "documentaryConflictCount": 1
+  },
+  "evidenceArtifacts": [
+    {
+      "id": "draw-3399-official-extract-text",
+      "path": "research/quini6/evidence/draw-3399-official-extract.txt",
+      "bytes": 1870,
+      "sha256": "bd1f033f48c0c0c137ec25abc0c9ea85f5d51c16df0fc64113192a5e80d8811c",
+      "sourceUrl": "https://www.loteriasantafe.gov.ar/uploads/extractosdigitales/Extracto_Sorteo_Q6_3399.pdf",
+      "archiveCaptureUrl": "https://web.archive.org/web/20261020103229id_/https://www.loteriasantafe.gov.ar/uploads/extractosdigitales/Extracto_Sorteo_Q6_3399.pdf",
+      "description": "Transcripción verbatim de la pág. 1/1 de Extracto_Sorteo_Q6_3399.pdf (Escribana Gabriela Carrivale y Autoridad María José Orecchia) con Revancha 03-07-22-24-25-42 y Premio Extra 18 bolillas."
+    },
+    {
+      "id": "draw-3399-official-press-errata",
+      "path": "research/quini6/evidence/draw-3399-official-press-errata.txt",
+      "bytes": 1293,
+      "sha256": "a57a170ce22ab7881a4b23fe6eed098f33ca93eddee1725eaecb6fe2bb86b30b",
+      "sourceUrl": "https://www.loteriasantafe.gov.ar/quini-6-sigue-haciendo-millonarios-dos-apostadores-se-llevaron-mas-de-1-481-millones/",
+      "archiveCaptureUrl": null,
+      "description": "Cuerpo textual verbatim de la gacetilla institucional WordPress publicada el 2026-08-13 que contiene la errata editorial REVANCHA 03 07 22 24 25 33."
+    }
+  ],
   "upstreamParity": {
     "archiveSourceUrl": "https://observatoriodesorteos.com.ar/quini6/archivo/",
     "statsSourceUrl": "https://observatoriodesorteos.com.ar/quini6/",

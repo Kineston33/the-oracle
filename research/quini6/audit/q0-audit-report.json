@@ -1,6 +1,6 @@
 {
-  "schemaVersion": "quini6-q0-v1.0.0",
-  "generatedAt": "2026-11-30T17:19:18.384Z",
+  "schemaVersion": "quini6-q0-v1.1.0",
+  "generatedAt": "2026-11-30T17:41:45.481Z",
   "source": {
     "path": "research/quini6/raw/quini6.csv",
     "bytes": 416888,
@@ -56,7 +56,10 @@
     "drawIdGaps": 0,
     "missingDrawIdsTotal": 0,
     "unexpectedWeekdays": 38,
-    "multiDayScheduleGaps": 5
+    "multiDayScheduleGaps": 5,
+    "contrastCorpusValidationErrors": 0,
+    "corpusVsDatasetMismatches": 0,
+    "unresolvedDocumentaryConflicts": 0
   },
   "fatalErrorCount": 0,
   "warningCount": 0,
@@ -1834,8 +1837,13 @@
     "passed": true
   },
   "contrast": {
+    "comparisonScope": "static_local_corpus_vs_csv",
+    "offlineStaticCorpusComparisonOnly": true,
+    "liveExternalHttpFetchesDuringRun": 0,
+    "corpusSha256": "1f0adf2cc57977f3c4a54f57a0203d213822cd83bb1bacb5e5a3e9479068b95e",
     "totalRecordsChecked": 91,
     "uniqueDrawsVerified": 89,
+    "sampleCoveragePercent": 5.29,
     "yearsCovered": [
       2010,
       2011,
@@ -1855,13 +1863,98 @@
       2025,
       2026
     ],
-    "officialEditorialDiscrepanciesDocumented": [
+    "corpusValidation": {
+      "valid": true,
+      "recordsValidated": 91,
+      "uniqueDrawsInCorpus": 89,
+      "yearsInCorpus": [
+        2010,
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024,
+        2025,
+        2026
+      ],
+      "byTierCounts": {
+        "official_primary": 49,
+        "official_partial": 5,
+        "secondary_archive": 37
+      },
+      "totalModalityEntries": 348,
+      "totalPremioExtraEntries": 42,
+      "reproducibilityBreakdown": {
+        "reproducible_wayback": 34,
+        "reproducible_live_html": 37,
+        "reproducible_live_pdf_text_only_binary_unhashed": 18,
+        "non_reproducible_origin_unreachable": 2
+      },
+      "waybackCapturesDocumented": 35,
+      "pdfRecordsDocumented": 18,
+      "pdfRecordsWithBinarySha256": 0,
+      "recordsWithPreservedLocalTextHash": 1,
+      "nonReproducibleRecords": 2,
+      "errors": []
+    },
+    "documentaryConflicts": [
       {
+        "conflictId": "quini6-3399-revancha-errata-20260812",
         "drawId": 3399,
         "date": "2026-08-12",
-        "description": "El extracto oficial firmado (Extracto_Sorteo_Q6_3399.pdf) y su multiconjunto de Premio Extra confirman Revancha [03, 07, 22, 24, 25, 42], en coincidencia exacta con quini6.csv; la gacetilla de prensa en loteriasantafe.gov.ar publicó erróneamente \"33\" por \"42\" (error editorial ya corregido en el documento oficial firmado).",
-        "signedExtractoUrl": "https://www.loteriasantafe.gov.ar/uploads/extractosdigitales/Extracto_Sorteo_Q6_3399.pdf",
-        "erroneousNoticeUrl": "https://www.loteriasantafe.gov.ar/quini-6-sigue-haciendo-millonarios-dos-apostadores-se-llevaron-mas-de-1-481-millones/"
+        "modality": "revancha",
+        "declaredStatus": "resolved_in_content_pending_binary_pdf_sha256",
+        "verifiedStatus": "resolved_in_content_pending_binary_pdf_sha256",
+        "certaintyLevel": "medium_high_textual_extract_and_multiset_verified_binary_unhashed",
+        "csvNumbers": [
+          3,
+          7,
+          22,
+          24,
+          25,
+          42
+        ],
+        "authoritativeExtractNumbers": [
+          3,
+          7,
+          22,
+          24,
+          25,
+          42
+        ],
+        "contradictoryNoticeNumbers": [
+          3,
+          7,
+          22,
+          24,
+          25,
+          33
+        ],
+        "premioExtraSupportsAuthoritativeExtract": true,
+        "authoritativeTextVerified": true,
+        "authoritativeTextSha256Observed": "bd1f033f48c0c0c137ec25abc0c9ea85f5d51c16df0fc64113192a5e80d8811c",
+        "authoritativeTextSha256Expected": "bd1f033f48c0c0c137ec25abc0c9ea85f5d51c16df0fc64113192a5e80d8811c",
+        "contradictoryNoticeVerified": true,
+        "contradictoryNoticeSha256Observed": "a57a170ce22ab7881a4b23fe6eed098f33ca93eddee1725eaecb6fe2bb86b30b",
+        "contradictoryNoticeSha256Expected": "a57a170ce22ab7881a4b23fe6eed098f33ca93eddee1725eaecb6fe2bb86b30b",
+        "originalPdfBinarySha256": null,
+        "pageNumber": 1,
+        "fileName": "Extracto_Sorteo_Q6_3399.pdf",
+        "originalUrl": "https://www.loteriasantafe.gov.ar/uploads/extractosdigitales/Extracto_Sorteo_Q6_3399.pdf",
+        "archiveCaptureUrl": "https://web.archive.org/web/20261020103229id_/https://www.loteriasantafe.gov.ar/uploads/extractosdigitales/Extracto_Sorteo_Q6_3399.pdf",
+        "contradictoryUrl": "https://www.loteriasantafe.gov.ar/quini-6-sigue-haciendo-millonarios-dos-apostadores-se-llevaron-mas-de-1-481-millones/",
+        "verificationErrors": [],
+        "openLimitation": "Debido al bloqueo de egress HTTP directo del sandbox, no fue posible descargar los bytes binarios originales de Extracto_Sorteo_Q6_3399.pdf para calcular originalPdfBinarySha256 ni verificar firma digital PKCS#7; por ello el conflicto queda en estado resolved_in_content_pending_binary_pdf_sha256 y no se declara cerrado criptográficamente.",
+        "resolutionRationale": "El texto íntegro de la pág. 1/1 del Extracto Oficial firmado (Extracto_Sorteo_Q6_3399.pdf, idéntico en origen vivo y en la captura Wayback 20261020103229id_) registra Revancha 03-07-22-24-25-42 y el multiconjunto de 18 bolillas de Premio Extra (Tradicional+La Segunda+Revancha) exige matemáticamente el 42 y descarta el 33 (que apareció únicamente en Siempre Sale). El CSV histórico coincide exactamente con el Extracto Oficial; la gacetilla WP del 13/08/2026 contiene una errata editorial documentada y preservada."
       }
     ],
     "byTier": {
@@ -1869,23 +1962,30 @@
         "recordsChecked": 49,
         "modalityComparisons": 194,
         "premioExtraMultisetsChecked": 42,
-        "mismatches": 0
+        "corpusVsDatasetMismatches": 0
       },
       "official_partial": {
         "recordsChecked": 5,
         "modalityComparisons": 6,
         "premioExtraMultisetsChecked": 0,
-        "mismatches": 0
+        "corpusVsDatasetMismatches": 0
       },
       "secondary_archive": {
         "recordsChecked": 37,
         "modalityComparisons": 148,
         "premioExtraMultisetsChecked": 0,
-        "mismatches": 0
+        "corpusVsDatasetMismatches": 0
       }
+    },
+    "reproducibilitySummary": {
+      "reproducible_wayback": 34,
+      "reproducible_live_html": 37,
+      "reproducible_live_pdf_text_only_binary_unhashed": 18,
+      "non_reproducible_origin_unreachable": 2
     },
     "totalModalityComparisons": 348,
     "totalPremioExtraMultisetsChecked": 42,
+    "corpusVsDatasetMismatchesCount": 0,
     "mismatches": []
   }
 }

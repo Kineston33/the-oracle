@@ -181,6 +181,16 @@ export function auditQuini6Dataset(
   const countByCode = (code: AuditFinding['code']): number =>
     findings.filter((f) => f.code === code).length;
 
+  const contrastCorpusValidationErrors = options.contrast
+    ? options.contrast.corpusValidation.errors.length
+    : 0;
+  const corpusVsDatasetMismatches = options.contrast
+    ? options.contrast.corpusVsDatasetMismatchesCount
+    : 0;
+  const unresolvedDocumentaryConflicts = options.contrast
+    ? options.contrast.documentaryConflicts.filter((c) => c.verifiedStatus === 'unresolved').length
+    : 0;
+
   const checkCounts: AuditCheckCounts = {
     malformedCsvRows: countByCode('malformed_csv_row'),
     invalidDrawIds: countByCode('invalid_draw_id'),
@@ -200,6 +210,9 @@ export function auditQuini6Dataset(
     missingDrawIdsTotal,
     unexpectedWeekdays,
     multiDayScheduleGaps,
+    contrastCorpusValidationErrors,
+    corpusVsDatasetMismatches,
+    unresolvedDocumentaryConflicts,
   };
 
   let upstreamParity: ParityCheckReport = {
@@ -275,14 +288,25 @@ export function auditQuini6Dataset(
   const fatalErrorCount = findings.filter((f) => f.severity === 'error').length;
   const warningCount = findings.filter((f) => f.severity === 'warning').length;
   const infoCount = findings.filter((f) => f.severity === 'info').length;
-  const contrastMismatches = options.contrast ? options.contrast.mismatches.length : 0;
   const parityFailed = upstreamParity.checked && !upstreamParity.passed;
 
   const integrityClean =
     fatalErrorCount === 0 &&
-    contrastMismatches === 0 &&
+    contrastCorpusValidationErrors === 0 &&
+    corpusVsDatasetMismatches === 0 &&
+    unresolvedDocumentaryConflicts === 0 &&
     !parityFailed &&
     norm.dataset.totalDraws > 0;
+
+  const hasOpenReproducibilityCaveats = Boolean(
+    options.contrast &&
+      (options.contrast.corpusValidation.nonReproducibleRecords > 0 ||
+        options.contrast.corpusValidation.pdfRecordsDocumented >
+          options.contrast.corpusValidation.pdfRecordsWithBinarySha256 ||
+        options.contrast.documentaryConflicts.some(
+          (c) => c.verifiedStatus === 'resolved_in_content_pending_binary_pdf_sha256',
+        )),
+  );
 
   let verdict: Q0Verdict = 'NO_APTO';
   if (integrityClean) {
@@ -291,7 +315,8 @@ export function auditQuini6Dataset(
       unexpectedWeekdays > 0 ||
       multiDayScheduleGaps > 0 ||
       warningCount > 0 ||
-      norm.dataset.drawIdSpan.min > 1;
+      norm.dataset.drawIdSpan.min > 1 ||
+      hasOpenReproducibilityCaveats;
     verdict = hasObservations ? 'APTO_CON_OBSERVACIONES' : 'APTO';
   }
 

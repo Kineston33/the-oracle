@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "quini6-q0-v1.0.0",
+  "schemaVersion": "quini6-q0-v1.1.0",
   "game": "quini6",
   "ballDomain": {
     "min": 0,
