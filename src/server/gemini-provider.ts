@@ -59,12 +59,12 @@ import {
   type QuestionInterpreterProvider,
 } from './question-interpreter.ts';
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash' as const;
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite' as const;
 export const DEFAULT_GEMINI_TIMEOUT_MS = 28_000 as const;
-export const DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS = 12_600 as const;
+export const DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS = 18_200 as const;
 export const MIN_GEMINI_TIMEOUT_MS = 1_000 as const;
 export const MAX_GEMINI_TIMEOUT_MS = 30_000 as const;
-export const DEFAULT_GEMINI_MAX_ATTEMPTS = 3 as const;
+export const DEFAULT_GEMINI_MAX_ATTEMPTS = 2 as const;
 export const MAX_GEMINI_MAX_ATTEMPTS = 3 as const;
 export const DEFAULT_GEMINI_RETRY_INITIAL_DELAY_MS = 600 as const;
 export const DEFAULT_GEMINI_RETRY_MAX_DELAY_MS = 3_000 as const;
@@ -205,13 +205,12 @@ function resolveAttemptTimeoutMs(
   maxAttempts: number,
   rawAttemptTimeout: unknown,
 ): number {
-  const defaultPerAttempt =
-    maxAttempts <= 1
-      ? timeoutMs
-      : Math.max(
-          MIN_GEMINI_TIMEOUT_MS,
-          Math.min(timeoutMs, Math.round(timeoutMs * 0.45)),
-        );
+  const ratio =
+    maxAttempts <= 1 ? 1.0 : maxAttempts === 2 ? 0.65 : 0.45;
+  const defaultPerAttempt = Math.max(
+    MIN_GEMINI_TIMEOUT_MS,
+    Math.min(timeoutMs, Math.round(timeoutMs * ratio)),
+  );
   return clampInt(
     rawAttemptTimeout,
     defaultPerAttempt,
@@ -236,7 +235,7 @@ export function isGemini38FlashModel(model: string): boolean {
 
 export function isGeminiDeprecatedSamplingModel(model: string): boolean {
   const bare = stripModelsPrefix(model);
-  return /^gemini-(?:3\.[6-9]|3\.\d{2,}|[4-9]|\d{2,})(?:[._-]|$)/i.test(bare);
+  return /^gemini-(?:3\.5-flash-lite|3\.[6-9]|3\.\d{2,}|[4-9]|\d{2,})(?:[._-]|$)/i.test(bare);
 }
 
 export function normalizeGeminiThinkingLevel(

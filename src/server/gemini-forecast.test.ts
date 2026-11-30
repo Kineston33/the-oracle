@@ -278,11 +278,11 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
 
   describe('1. Config, Unconfigured Fail-Closed Behavior & Secret Redaction', () => {
     it('reads env config safely with bounded defaults and never crashes when GEMINI_API_KEY is unset', async () => {
-      expect(DEFAULT_GEMINI_MODEL).toBe('gemini-3.8-flash');
+      expect(DEFAULT_GEMINI_MODEL).toBe('gemini-3.5-flash-lite');
 
       const cfg = readGeminiConfigFromEnv({});
       expect(cfg.apiKey).toBe('');
-      expect(cfg.model).toBe('gemini-3.8-flash');
+      expect(cfg.model).toBe('gemini-3.5-flash-lite');
       expect(cfg.model).toBe(DEFAULT_GEMINI_MODEL);
       expect(cfg.timeoutMs).toBe(DEFAULT_GEMINI_TIMEOUT_MS);
       expect(cfg.maxAttempts).toBe(DEFAULT_GEMINI_MAX_ATTEMPTS);
@@ -395,7 +395,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
       expect(interpreter.isConfigured()).toBe(true);
       expect(interpreter.getStatus()).toEqual({
         providerId: 'gemini',
-        model: 'gemini-3.8-flash',
+        model: 'gemini-3.5-flash-lite',
         configured: true,
         status: 'ready',
         rateLimit: {
@@ -411,13 +411,13 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
         referenceTime: FIXED_NOW,
       });
 
-      expect(capturedConfig?.model).toBe('gemini-3.8-flash');
+      expect(capturedConfig?.model).toBe('gemini-3.5-flash-lite');
       expect(capturedConfig?.timeoutMs).toBe(7500);
-      expect(capturedConfig?.attemptTimeoutMs).toBe(3375);
+      expect(capturedConfig?.attemptTimeoutMs).toBe(4875);
       expect(capturedConfig?.maxAttempts).toBe(2);
       expect(capturedConfig?.maxOutputTokens).toBe(8192);
       expect(capturedConfig?.thinkingLevel).toBe('low');
-      expect(capturedParams?.model).toBe('gemini-3.8-flash');
+      expect(capturedParams?.model).toBe('gemini-3.5-flash-lite');
       expect(capturedParams?.config?.temperature).toBeUndefined();
       expect(capturedParams?.config?.maxOutputTokens).toBe(8192);
       expect(capturedParams?.config?.thinkingConfig).toEqual({
@@ -428,8 +428,8 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
       expect(capturedParams?.config?.tools).toBeUndefined();
       // Single-layer retry ownership: SDK internal retryOptions MUST be pinned to 1
       expect(capturedParams?.config?.httpOptions?.retryOptions?.attempts).toBe(1);
-      expect(capturedParams?.config?.httpOptions?.timeout).toBe(3375);
-      expect(result.model).toBe('gemini-3.8-flash');
+      expect(capturedParams?.config?.httpOptions?.timeout).toBe(4875);
+      expect(result.model).toBe('gemini-3.5-flash-lite');
       expect(result.tokenUsage).toEqual({
         promptTokens: 120,
         outputTokens: 85,
@@ -438,7 +438,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
       expect(result.interpretation.subject.id).toBe('battery-storage');
     });
 
-    it('serializes gemini-3.8-flash generateContent with structured JSON schema via real @google/genai client and never silently falls back on model unavailability', async () => {
+    it('serializes gemini-3.5-flash-lite generateContent with structured JSON schema via real @google/genai client and never silently falls back on model unavailability', async () => {
       const requestedUrls: string[] = [];
       const requestedBodies: Array<Record<string, unknown>> = [];
       const originalFetch = globalThis.fetch;
@@ -479,7 +479,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
         });
 
       try {
-        // Default env uses gemini-3.8-flash with structured JSON schema
+        // Default env uses gemini-3.5-flash-lite with structured JSON schema
         const sdkDefaultInterpreter = createGeminiQuestionInterpreterFromEnv(
           {
             GEMINI_API_KEY: 'AIzaSyFakeSdkFetchKeyForUnitTest1234567',
@@ -491,9 +491,9 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
           referenceTime: FIXED_NOW,
         });
 
-        expect(okRes.model).toBe('gemini-3.8-flash');
+        expect(okRes.model).toBe('gemini-3.5-flash-lite');
         expect(requestedUrls).toHaveLength(1);
-        expect(requestedUrls[0]).toContain('/models/gemini-3.8-flash:generateContent');
+        expect(requestedUrls[0]).toContain('/models/gemini-3.5-flash-lite:generateContent');
         expect(requestedUrls[0]).not.toContain('gemini-2.5-flash');
 
         const genCfg = requestedBodies[0]?.generationConfig as Record<string, unknown>;
@@ -1706,7 +1706,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
       const unavailableInterp = createGeminiQuestionInterpreterFromEnv(
         {
           GEMINI_API_KEY: 'AIzaSyFakeTestKeyForUnavailableModel007',
-          // Omitted GEMINI_MODEL -> defaults to gemini-3.8-flash
+          // Omitted GEMINI_MODEL -> defaults to gemini-3.5-flash-lite
         },
         {
           now: () => FIXED_NOW,
@@ -1733,7 +1733,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
       const healthBody = (await healthRes.json()) as {
         aiInterpretation: { model: string | null; status: string };
       };
-      expect(healthBody.aiInterpretation.model).toBe('gemini-3.8-flash');
+      expect(healthBody.aiInterpretation.model).toBe('gemini-3.5-flash-lite');
       expect(healthBody.aiInterpretation.status).toBe('ready');
 
       const postRes = await fetch(`${server.baseUrl}/v1/forecasts`, {
@@ -1750,9 +1750,9 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
       expect(postBody.error).toBe('provider_model_unavailable');
       expect(postBody.retryable).toBe(false);
       expect(postBody.pipelineInvoked).toBe(false);
-      expect(String(postBody.message)).toContain('gemini-3.8-flash');
+      expect(String(postBody.message)).toContain('gemini-3.5-flash-lite');
       expect(String(postBody.message)).toContain('no fallback');
-      expect(attemptedModels).toEqual(['gemini-3.8-flash']);
+      expect(attemptedModels).toEqual(['gemini-3.5-flash-lite']);
     });
   });
 
@@ -2823,11 +2823,11 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
   });
 
   describe('6. Bounded Resilience, Single-Layer Retries, Real Timeouts & Error Non-Fabrication', () => {
-    it('enforces bounded defaults (28s total <= 30s max, 12.6s attempt, 8192 output tokens, low thinking, 3 attempts), configurable attemptTimeoutMs, and single-layer retryOptions.attempts=1', () => {
+    it('enforces bounded defaults (28s total <= 30s max, 18.2s attempt on 2 attempts, 8192 output tokens, low thinking), configurable attemptTimeoutMs, and single-layer retryOptions.attempts=1', () => {
       expect(DEFAULT_GEMINI_TIMEOUT_MS).toBe(28_000);
-      expect(DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS).toBe(12_600);
+      expect(DEFAULT_GEMINI_ATTEMPT_TIMEOUT_MS).toBe(18_200);
       expect(MAX_GEMINI_TIMEOUT_MS).toBe(30_000);
-      expect(DEFAULT_GEMINI_MAX_ATTEMPTS).toBe(3);
+      expect(DEFAULT_GEMINI_MAX_ATTEMPTS).toBe(2);
       expect(MAX_GEMINI_MAX_ATTEMPTS).toBe(3);
       expect(DEFAULT_GEMINI_MAX_OUTPUT_TOKENS).toBe(8_192);
       expect(MAX_GEMINI_MAX_OUTPUT_TOKENS).toBe(65_536);
@@ -2838,10 +2838,16 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
 
       const defaults = readGeminiConfigFromEnv({});
       expect(defaults.timeoutMs).toBe(28_000);
-      expect(defaults.attemptTimeoutMs).toBe(12_600);
-      expect(defaults.maxAttempts).toBe(3);
+      expect(defaults.attemptTimeoutMs).toBe(18_200);
+      expect(defaults.maxAttempts).toBe(2);
       expect(defaults.maxOutputTokens).toBe(8_192);
       expect(defaults.thinkingLevel).toBe('low');
+
+      const threeAttempts = readGeminiConfigFromEnv({
+        GEMINI_TIMEOUT_MS: '28000',
+        GEMINI_MAX_ATTEMPTS: '3',
+      });
+      expect(threeAttempts.attemptTimeoutMs).toBe(12_600);
 
       const maxClamped = readGeminiConfigFromEnv({
         GEMINI_TIMEOUT_MS: '120000',
@@ -2949,13 +2955,13 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
           referenceTime: FIXED_NOW,
         });
 
-        expect(res.model).toBe('gemini-3.8-flash');
+        expect(res.model).toBe('gemini-3.5-flash-lite');
         expect(res.interpretation.subject.id).toBe('battery-storage');
         // Exactly 3 HTTP fetches total (1 per interpreter attempt; zero SDK retry multiplication)
         expect(requestedUrls).toHaveLength(3);
         expect(
           requestedUrls.every((u) =>
-            u.includes('/models/gemini-3.8-flash:generateContent'),
+            u.includes('/models/gemini-3.5-flash-lite:generateContent'),
           ),
         ).toBe(true);
         // Equal-jitter exponential backoff at random=0.5: 600*0.75=450, 1200*0.75=900
@@ -3147,7 +3153,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
           question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
           referenceTime: FIXED_NOW,
         });
-        expect(ok.model).toBe('gemini-3.8-flash');
+        expect(ok.model).toBe('gemini-3.5-flash-lite');
         expect(requestedUrls).toHaveLength(2);
         // Short retryDelay "2s" (=2000 ms) fits inside remaining deadline and is honored cleanly
         expect(sleepDelays).toEqual([2000]);
@@ -3310,7 +3316,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
           question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
           referenceTime: FIXED_NOW,
         });
-        expect(recovered.model).toBe('gemini-3.8-flash');
+        expect(recovered.model).toBe('gemini-3.5-flash-lite');
         expect(attemptSignalAbortedAtStart).toEqual([false, false]);
         expect(attemptErrors).toHaveLength(1);
         expect(['AbortError', 'TimeoutError']).toContain(attemptErrors[0]);
@@ -3444,7 +3450,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
           question: 'Will global battery storage exceed 1000 GW by 2030 per IEA?',
           referenceTime: FIXED_NOW,
         });
-        expect(recovered.model).toBe('gemini-3.8-flash');
+        expect(recovered.model).toBe('gemini-3.5-flash-lite');
         expect(requestedUrls).toHaveLength(2);
 
         // Persistent network failure across all 3 attempts -> provider_network_error
@@ -3617,7 +3623,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
   });
 
   describe('7. Stage 2B-2B — Output Token Capacity, Thinking Level, MAX_TOKENS Recovery, 504 Recovery, Client Disconnect & Ledger Immutability', () => {
-    it('supports complete valid structured responses exceeding 1,024 combined thinking+output tokens with gemini-3.8-flash thinkingLevel=LOW and omits deprecated temperature', async () => {
+    it('supports complete valid structured responses exceeding 1,024 combined thinking+output tokens with gemini-3.5-flash-lite & gemini-3.8-flash thinkingLevel=LOW and omits deprecated temperature', async () => {
       const requestedBodies: Array<Record<string, unknown>> = [];
       const originalFetch = globalThis.fetch;
 
@@ -3743,6 +3749,11 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
         });
 
       try {
+        expect(supportsGeminiThinkingLevel('gemini-3.5-flash-lite')).toBe(true);
+        expect(isGemini38FlashModel('gemini-3.5-flash-lite')).toBe(false);
+        expect(isGeminiDeprecatedSamplingModel('gemini-3.5-flash-lite')).toBe(true);
+        expect(normalizeGeminiThinkingLevel(undefined, 'gemini-3.5-flash-lite')).toBe('low');
+        expect(normalizeGeminiThinkingLevel('minimal', 'gemini-3.5-flash-lite')).toBe('minimal');
         expect(supportsGeminiThinkingLevel('gemini-3.8-flash')).toBe(true);
         expect(isGemini38FlashModel('gemini-3.8-flash')).toBe(true);
         expect(isGeminiDeprecatedSamplingModel('gemini-3.8-flash')).toBe(true);
@@ -3889,7 +3900,7 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
         });
 
         expect(calls).toBe(2);
-        expect(res.model).toBe('gemini-3.8-flash');
+        expect(res.model).toBe('gemini-3.5-flash-lite');
         expect(res.interpretation.subject.id).toBe('battery-storage');
         // Attempt 1 used configured 1024 + MEDIUM; Attempt 2 escalated safely to 2048 + LOW
         const cfg1 = requestedBodies[0]?.generationConfig as Record<string, unknown>;
@@ -4607,6 +4618,92 @@ describe('Stage 2B-2A — Gemini Question Interpreter & Scientific Forecast Back
         httpStatus: 503,
         retryable: true,
       });
+    });
+
+    it('bounds default 503 retries to maxAttempts=2 (leaving RPM capacity for subsequent 16s-spaced probes) and supports minimal thinkingLevel on gemini-3.5-flash-lite', async () => {
+      let virtualMs = 1_700_000_000_000;
+      const sharedLimiter = new InMemoryGeminiRateLimiter({
+        maxRpm: 4,
+        minIntervalMs: 5_000,
+        windowMs: 60_000,
+        nowMs: () => virtualMs,
+        sleep: async (ms) => {
+          virtualMs += ms;
+        },
+      });
+
+      const recordedConfigs: Array<Record<string, unknown>> = [];
+      let probeNum = 1;
+      let attemptInProbe = 0;
+
+      const interp = createGeminiQuestionInterpreterFromEnv(
+        {
+          GEMINI_API_KEY: 'AIzaSyFakeStage2DDefault2AttemptKey123',
+          GEMINI_THINKING_LEVEL: 'minimal',
+        },
+        {
+          rateLimiter: sharedLimiter,
+          now: () => FIXED_NOW,
+          nowMs: () => virtualMs,
+          sleep: async (ms) => {
+            virtualMs += ms;
+          },
+          random: () => 0,
+          client: createMockGeminiClient(async (params) => {
+            attemptInProbe += 1;
+            recordedConfigs.push({
+              model: params.model,
+              thinkingConfig: params.config?.thinkingConfig,
+              temperature: params.config?.temperature,
+              httpTimeout: params.config?.httpOptions?.timeout,
+            });
+            if (probeNum === 1) {
+              // Probe 1 hits persistent 503 on both default attempts (max 2 slots consumed out of 4 RPM)
+              throw new ApiError({ status: 503, message: 'Overloaded 503' });
+            }
+            if (attemptInProbe === 1) {
+              // Probe 2 hits transient 503 on Attempt 1, then recovers on Attempt 2 using remaining 4th RPM slot!
+              throw new ApiError({ status: 503, message: 'Transient 503' });
+            }
+            return {
+              text: JSON.stringify(buildValidGeminiJsonPayload()),
+              candidates: [{ finishReason: 'STOP' }],
+            };
+          }),
+        },
+      );
+
+      expect(interp.getStatus().model).toBe('gemini-3.5-flash-lite');
+
+      // Probe 1 consumes at most 2 RPM slots (never 3/4) before failing with 503
+      await expect(
+        interp.interpretQuestion({
+          question: 'Will global battery storage exceed 5000 GW by 2030?',
+          referenceTime: FIXED_NOW,
+        }),
+      ).rejects.toMatchObject({
+        code: 'provider_upstream_error',
+        httpStatus: 503,
+      });
+      expect(recordedConfigs).toHaveLength(2);
+      expect(recordedConfigs[0]).toEqual({
+        model: 'gemini-3.5-flash-lite',
+        thinkingConfig: { thinkingLevel: 'MINIMAL' },
+        temperature: undefined,
+        httpTimeout: 18_200,
+      });
+
+      // Simulate verifier 16s inter-probe spacing; Probe 2 STILL has 2/4 slots left for Attempt 1 + retry!
+      virtualMs += 16_000;
+      probeNum = 2;
+      attemptInProbe = 0;
+
+      const recovered = await interp.interpretQuestion({
+        question: 'Will artificial intelligence transform productivity?',
+        referenceTime: FIXED_NOW,
+      });
+      expect(recovered.model).toBe('gemini-3.5-flash-lite');
+      expect(recordedConfigs).toHaveLength(4);
     });
   });
 });
