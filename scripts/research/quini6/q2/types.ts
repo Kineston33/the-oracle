@@ -1,11 +1,12 @@
 import type { CanonicalModality, NormalizedDataset } from '../types.ts';
 import type { MonteCarloPValueEstimate, Q1InputVerification } from '../q1/types.ts';
 
-export const Q2_SCHEMA_VERSION = 'quini6-q2-v1.0.2' as const;
-export const Q2_PROTOCOL_VERSION = 'v1.0.2' as const;
+export const Q2_SCHEMA_VERSION = 'quini6-q2-v1.0.3' as const;
+export const Q2_PROTOCOL_VERSION = 'v1.0.3' as const;
 export const Q2_DEFAULT_SEED = 'quini6-q2-v1.0.0' as const;
 export const Q2_ALPHA = 0.05 as const;
 export const Q2_SINGLE_CONTRAST_ALPHA = Q2_ALPHA / 8; // 0.00625
+/** Objetivo convencional de diseño adoptado por este protocolo (1 - beta = 0.80, beta <= 0.20), no un umbral universalmente obligatorio. */
 export const Q2_MIN_ACCEPTABLE_POWER = 0.8 as const;
 export const Q2_KEY_POWER_GATE_SCENARIO_IDS = [
   'abrupt_cp421_w1.50',
@@ -230,6 +231,7 @@ export interface Q2PowerScenarioResult {
   alternativeType: Q2AlternativeFamily;
   evaluatedContrastFamily: Q2PrimaryFamily;
   weight: number;
+  /** Primer concurso (1-based, en [2, N]) perteneciente al nuevo régimen ponderado; los concursos 1..(cp-1) siguen H0 uniforme. */
   changePointContest1Based: number | null;
   rampRangeContests1Based: [number, number] | null;
   replicates: number;

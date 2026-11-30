@@ -32,11 +32,14 @@ function fmt(n: number, digits = 6): string {
 }
 
 export const Q2_PROTOCOL_AMENDMENT_NOTE =
-  'Enmienda científica v1.0.2 respecto de v1.0.1 (previa a toda ejecución histórica): ' +
-  '(1) La compuerta de potencia para emitir SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE reemplaza la regla anterior basada en el máximo (>= 0.25 sobre estimación puntual) ' +
+  'Enmiendas científicas previas a toda ejecución histórica (v1.0.1 → v1.0.2 → v1.0.3): ' +
+  '(v1.0.2, 1) La compuerta de potencia para emitir SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE reemplaza el máximo anterior (>= 0.25 sobre estimación puntual) ' +
   'por una regla conjuntiva sobre los 5 escenarios con peso w=1.50 (3 cortes abruptos, 1 rampa gradual, 1 persistencia temporal), exigiendo que el límite inferior ' +
-  'del IC de Wilson al 95% a alpha/8=0.00625 alcance al menos 0.80 (beta <= 0.20) en TODOS ellos; ' +
-  '(2) La semilla confirmatoria queda bloqueada exclusivamente en Q2_DEFAULT_SEED=quini6-q2-v1.0.0, rechazando sobrescrituras en modo confirmatorio.';
+  'del IC de Wilson al 95% a alpha/8=0.00625 alcance al menos 0.80 (beta <= 0.20, adoptado como objetivo convencional de diseño y no como umbral estadístico universalmente obligatorio) en TODOS ellos; ' +
+  '(v1.0.2, 2) La semilla confirmatoria queda bloqueada exclusivamente en Q2_DEFAULT_SEED=quini6-q2-v1.0.0; ' +
+  '(v1.0.3, 3) En power.ts se define explícitamente changePointContest1Based como el primer concurso 1-based perteneciente al nuevo régimen ponderado, ' +
+  'convirtiéndolo al índice 0-based changePointContest1Based - 1 antes de generar la secuencia alternativa para los 3 puntos abruptos registrados (421→idx 420, 842→idx 841, 1262→idx 1261; ' +
+  'corrige el desplazamiento anterior de +1 donde t===cp afectaba primero al concurso cp+1) y se aclara la naturaleza convencional de 0.80.';
 
 export function evaluateQ2PowerGate(
   calibrationAndPower: Q2CalibrationAndPowerSummary,
@@ -82,10 +85,11 @@ export function evaluateQ2PowerGate(
     threshold,
     thresholdMetric: 'wilson_95_lower_bound_at_alpha_over_8',
     thresholdRationale:
-      `El estándar estadístico confirmatorio clásico fija una potencia mínima de 1 - beta = ${threshold.toFixed(2)} (error Tipo II beta <= 0.20) ` +
+      `Este protocolo adopta una potencia de 1 - beta = ${threshold.toFixed(2)} (error Tipo II beta <= 0.20) como objetivo convencional de diseño ` +
+      `(no como un umbral estadístico universalmente obligatorio, sino como criterio operativo explícito de suficiencia para esta compuerta) ` +
       `para no emitir un veredicto global de ausencia de cambio detectable cuando un régimen alternativo relevante permanece subdetectado. ` +
       `El umbral anterior de 0.25 permitía hasta un 75% de falsos negativos y evaluaba únicamente el máximo entre escenarios, ocultando escenarios ciegos. ` +
-      `La regla enmendada evalúa el límite inferior del IC de Wilson al 95% al nivel conservador de Holm de primer paso (alpha/8=${Q2_SINGLE_CONTRAST_ALPHA}) ` +
+      `La regla vigente evalúa el límite inferior del IC de Wilson al 95% al nivel conservador de Holm de primer paso (alpha/8=${Q2_SINGLE_CONTRAST_ALPHA}) ` +
       `para proteger contra fluctuaciones favorables en M=1.000 réplicas y exige su cumplimiento conjunto en las 5 configuraciones distintas con peso 1.50.`,
     requiredScenarioIds: [...Q2_KEY_POWER_GATE_SCENARIO_IDS],
     missingScenarioIds,
@@ -421,6 +425,10 @@ export function renderQ2ReportMarkdown(report: Q2AuditReport): string {
   lines.push('');
   lines.push('### 4.3 Potencia en los 15 escenarios sintéticos alternativos');
   lines.push('');
+  lines.push(
+    'Convención 1-based para escenarios abruptos: `changePointContest1Based` (`421`, `842`, `1262`) indica el primer concurso 1-based del nuevo régimen ponderado (índices 0-based `420`, `841`, `1261`); los concursos previos `1..(cp-1)` siguen el régimen nulo uniforme.',
+  );
+  lines.push('');
   lines.push('| Escenario | Tipo | Familia evaluada | Peso | Potencia (α=0.05) | IC Wilson 95% (0.05) | Potencia (α/8=0.00625) | IC Wilson 95% (0.00625) |');
   lines.push('|---|---|---|---:|---:|---|---:|---|');
   for (const sc of report.calibrationAndPower.powerScenarios) {
@@ -514,14 +522,17 @@ export function renderQ2ProtocolImplementationMarkdown(): string {
   lines.push(`- **Esquema de salida:** \`${Q2_SCHEMA_VERSION}\``);
   lines.push(`- **Semilla raíz confirmatoria bloqueada:** \`${Q2_DEFAULT_SEED}\` (sobrescritura CLI prohibida en modo confirmatorio)`);
   lines.push(`- **Nivel de significación global (FWER):** \`alpha = ${Q2_ALPHA}\` (referencia conservadora individual \`alpha/8 = ${Q2_SINGLE_CONTRAST_ALPHA}\`)`);
-  lines.push(`- **Compuerta de potencia confirmatoria:** Límite inferior IC Wilson 95% $\\ge ${Q2_MIN_ACCEPTABLE_POWER.toFixed(2)}$ ($\\beta \\le 0.20$) a $\\alpha/8 = ${Q2_SINGLE_CONTRAST_ALPHA}$ en **todas** las 5 configuraciones de peso \`1.50\`.`);
+  lines.push(`- **Compuerta de potencia confirmatoria (objetivo convencional de diseño adoptado):** Límite inferior IC Wilson 95% $\\ge ${Q2_MIN_ACCEPTABLE_POWER.toFixed(2)}$ (objetivo convencional de diseño $1-\\beta = 0.80$, $\\beta \\le 0.20$; adoptado por convención operativa y no como umbral estadístico universalmente obligatorio) a $\\alpha/8 = ${Q2_SINGLE_CONTRAST_ALPHA}$ en **todas** las 5 configuraciones de peso \`1.50\`.`);
   lines.push(`- **PRNG y muestreo:** \`xoshiro128**\` (\`scripts/research/quini6/q1/prng.ts\`) y muestreo parcial Fisher-Yates sin reemplazo sin sesgo de módulo (\`sampleSixFromFortySixInto\`).`);
   lines.push('');
   lines.push('## Historial de enmiendas protocolarias');
   lines.push('');
-  lines.push(`- **\`v1.0.1\` → \`${Q2_PROTOCOL_VERSION}\` (previa a cualquier corrida confirmatoria):**`);
-  lines.push('  1. **Regla de veredicto basada en potencia (`report.ts`):** Se sustituye el uso de `max(power) >= 0.25` sobre estimaciones puntuales por una **compuerta conjuntiva sobre los 5 escenarios de peso `w = 1.50`** (`abrupt_cp421_w1.50`, `abrupt_cp842_w1.50`, `abrupt_cp1262_w1.50`, `gradual_717_966_w1.50`, `temporal_lag1_prev6_w1.50`), evaluando el **límite inferior del intervalo de confianza de Wilson al 95%** en el umbral conservador $\\alpha/8 = 0.00625$ frente al mínimo estándar $1 - \\beta = 0.80$ ($\\beta \\le 0.20$). Si cualquiera de los 5 escenarios cae por debajo de `0.80` (o falta), queda prohibido emitir `SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE` y debe emitirse `INDETERMINADO_POR_POTENCIA` (salvo que exista rechazo confirmado bajo Holm-Bonferroni global, en cuyo caso corresponde `EVIDENCIA_DE_CAMBIO_ESTADISTICO`).');
+  lines.push('- **`v1.0.1` → `v1.0.2` (previa a cualquier corrida confirmatoria):**');
+  lines.push('  1. **Regla de veredicto basada en potencia (`report.ts`):** Se sustituye el uso de `max(power) >= 0.25` sobre estimaciones puntuales por una **compuerta conjuntiva sobre los 5 escenarios de peso `w = 1.50`** (`abrupt_cp421_w1.50`, `abrupt_cp842_w1.50`, `abrupt_cp1262_w1.50`, `gradual_717_966_w1.50`, `temporal_lag1_prev6_w1.50`), evaluando el **límite inferior del intervalo de confianza de Wilson al 95%** en el umbral conservador $\\alpha/8 = 0.00625$ frente al objetivo convencional de diseño adoptado $1 - \\beta = 0.80$ ($\\beta \\le 0.20$; no umbral estadístico universalmente obligatorio). Si cualquiera de los 5 escenarios cae por debajo de `0.80` (o falta), queda prohibido emitir `SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE` y debe emitirse `INDETERMINADO_POR_POTENCIA` (salvo que exista rechazo confirmado bajo Holm-Bonferroni global, en cuyo caso corresponde `EVIDENCIA_DE_CAMBIO_ESTADISTICO`).');
   lines.push('  2. **Bloqueo de semilla confirmatoria (`run-q2.ts`, `report.ts`):** Se elimina la capacidad de sobrescribir `--seed` en ejecución confirmatoria (`runFullRegisteredQ2Audit` utiliza exclusivamente `Q2_DEFAULT_SEED = quini6-q2-v1.0.0`). Las semillas personalizadas quedan restringidas estrictamente al piloto técnico sintético mediante `--pilot --pilot-seed=<semilla>`.');
+  lines.push(`- **\`v1.0.2\` → \`${Q2_PROTOCOL_VERSION}\` (previa a cualquier corrida confirmatoria):**`);
+  lines.push('  1. **Indexación exacta de puntos de cambio abruptos 1-based (`power.ts`):** Se define explícitamente `changePointContest1Based` como el **primer concurso 1-based perteneciente al nuevo régimen ponderado** y se convierte al índice de arreglo 0-based (`changePointIndex0Based = changePointContest1Based - 1`) antes de generar cada secuencia alternativa. En `v1.0.1`/`v1.0.2`, la comparación 0-based `t === cp` desplazaba el inicio en `+1` (el primer concurso afectado era `cp + 1` en lugar de `cp`). La auditoría cubre los tres escenarios abruptos predefinidos: `421` (índice `420`: concursos `1..420` uniformes, `421..1683` ponderados), `842` (índice `841`: `1..841` uniformes, `842..1683` ponderados) y `1262` (índice `1261`: `1..1261` uniformes, `1262..1683` ponderados).');
+  lines.push('  2. **Clarificación terminológica sobre potencia `0.80` (`report.ts`):** Se reformula explícitamente `0.80` como el **objetivo convencional de diseño adoptado** por este protocolo, evitando presentarlo como un umbral estadístico universalmente obligatorio.');
   lines.push('');
   lines.push('## 1. Principios e invariantes');
   lines.push('');
@@ -563,7 +574,7 @@ export function renderQ2ProtocolImplementationMarkdown(): string {
   lines.push('- **Bloque C (inter-serie descriptivo):** Distribución, media, DE e histograma (0..6) de coincidencias en el mismo concurso para las 6 parejas de series. **Cero p-valores** y **cero afirmaciones de independencia/dependencia** (solo referencia matemática $36/46 \\approx 0.7826$).');
   lines.push('- **Familia D (evolución temporal por años calendario naturales):** Descriptivos anuales y tamaños de efecto ($\\eta^2$ y rango estandarizado) para `sum`, `even_count`, `range` y `consecutive_pairs`, sin cortes post-hoc confirmatorios.');
   lines.push('- **Sensibilidad Q0 (Sección 6):** Inspección automática de `research/quini6/audit/q0-audit-report.json`. En Q0 v1.1.0 existen 0 errores y 0 advertencias; los 43 hallazgos son notas informativas de calendario (`info`) y las observaciones globales de cobertura documental no están mapeadas como registros sospechosos en `findings`, por lo que se informa `NO_EJECUTABLE` preservando íntegro el corpus primario.');
-  lines.push(`- **Calibración y potencia (Sección 7):** ${Q2_DEFAULT_CALIBRATION_NULL_DATASETS} datasets nulos por contraste y ${Q2_DEFAULT_POWER_REPLICATES} réplicas por cada uno de los 15 escenarios alternativos (9 abruptos, 3 graduales [717..966], 3 persistencia lag-1) muestreados secuencialmente sin reemplazo proporcional a los pesos restantes usando \`xoshiro128**\`, evaluados frente a distribuciones nulas independientes de ${Q2_DEFAULT_MC_REPLICATES} réplicas por contraste (evitando 620M simulaciones anidadas).`);
+  lines.push(`- **Calibración y potencia (Sección 7):** ${Q2_DEFAULT_CALIBRATION_NULL_DATASETS} datasets nulos por contraste y ${Q2_DEFAULT_POWER_REPLICATES} réplicas por cada uno de los 15 escenarios alternativos (9 abruptos con \`changePointContest1Based\` en \`421\` [idx \`420\`], \`842\` [idx \`841\`] y \`1262\` [idx \`1261\`] definiendo el primer concurso 1-based del nuevo régimen ponderado, 3 graduales [717..966], 3 persistencia lag-1) muestreados secuencialmente sin reemplazo proporcional a los pesos restantes usando \`xoshiro128**\`, evaluados frente a distribuciones nulas independientes de ${Q2_DEFAULT_MC_REPLICATES} réplicas por contraste (evitando 620M simulaciones anidadas).`);
   lines.push('');
   lines.push('## 5. Ejecución manual y modo piloto técnico');
   lines.push('');

@@ -36,12 +36,21 @@ export interface Q2AlternativeScenarioSpec {
   alternativeType: Q2AlternativeFamily;
   evaluatedContrastFamily: Q2PrimaryFamily;
   weight: number;
+  /**
+   * Primer concurso 1-based (`1..N`) perteneciente al nuevo régimen ponderado para `abrupt_marginal`.
+   * Los concursos `1..(changePointContest1Based - 1)` siguen el régimen nulo uniforme H0, y
+   * `changePointContest1Based..N` utilizan el régimen ponderado. `null` fuera de `abrupt_marginal`.
+   */
   changePointContest1Based: number | null;
   rampRangeContests1Based: [number, number] | null;
 }
 
 export const Q2_PREDEFINED_ALTERNATIVE_SCENARIOS: readonly Q2AlternativeScenarioSpec[] = [
-  // 9 escenarios abruptos marginales
+  // 9 escenarios abruptos marginales:
+  // changePointContest1Based (421, 842, 1262) es el primer concurso 1-based del nuevo régimen ponderado:
+  // - cp=421  -> índice 0-based 420 (concursos 1..420 uniformes; 421..1683 ponderados)
+  // - cp=842  -> índice 0-based 841 (concursos 1..841 uniformes; 842..1683 ponderados)
+  // - cp=1262 -> índice 0-based 1261 (concursos 1..1261 uniformes; 1262..1683 ponderados)
   {
     scenarioId: 'abrupt_cp421_w1.10',
     alternativeType: 'abrupt_marginal',
@@ -204,6 +213,31 @@ export function sampleSixWeightedWithoutReplacementInto(
   }
 }
 
+/**
+ * Convierte `changePointContest1Based` (definido explícitamente como el primer concurso 1-based
+ * perteneciente al nuevo régimen ponderado) en su índice 0-based dentro del arreglo de sorteos.
+ * Exige que exista al menos un concurso previo bajo régimen nulo uniforme (`changePointContest1Based >= 2`)
+ * y al menos un concurso en el nuevo régimen (`changePointContest1Based <= drawCount`).
+ */
+export function resolveAbruptChangePointIndex0Based(
+  changePointContest1Based: number,
+  drawCount: number,
+): number {
+  if (
+    !Number.isSafeInteger(changePointContest1Based) ||
+    !Number.isSafeInteger(drawCount) ||
+    drawCount < 2 ||
+    changePointContest1Based < 2 ||
+    changePointContest1Based > drawCount
+  ) {
+    throw new RangeError(
+      `Punto de cambio abrupto inválido (changePointContest1Based=${changePointContest1Based}) para drawCount=${drawCount}; ` +
+        `debe ser un entero en [2, ${drawCount}] (primer concurso perteneciente al nuevo régimen ponderado).`,
+    );
+  }
+  return changePointContest1Based - 1;
+}
+
 export function generateAlternativeSeriesInto(
   rng: Xoshiro128StarStar,
   spec: Q2AlternativeScenarioSpec,
@@ -215,22 +249,23 @@ export function generateAlternativeSeriesInto(
 ): void {
   if (spec.alternativeType === 'abrupt_marginal') {
     const targetBall = rng.nextIntBelow(46);
-    const cp = spec.changePointContest1Based ?? Math.floor(drawCount / 2);
-    if (cp <= 0 || cp >= drawCount) {
-      throw new RangeError(
-        `Punto de cambio abrupto inválido (${cp}) para drawCount=${drawCount}.`,
-      );
-    }
+    const changePointContest1Based =
+      spec.changePointContest1Based ?? Math.floor(drawCount / 2) + 1;
+    const changePointIndex0Based = resolveAbruptChangePointIndex0Based(
+      changePointContest1Based,
+      drawCount,
+    );
+
     weights.fill(1);
-    for (let t = 0; t < drawCount; t += 1) {
-      if (t === cp) {
-        weights[targetBall] = spec.weight;
-      }
-      if (t < cp) {
-        sampleSixFromFortySixInto(rng, scratchPool, rowViews[t]);
-      } else {
-        sampleSixWeightedWithoutReplacementInto(rng, weights, scratchPool, rowViews[t]);
-      }
+    weights[targetBall] = spec.weight;
+
+    // Concursos 1..(changePointContest1Based - 1) [índices 0..(changePointIndex0Based - 1)]: régimen nulo uniforme
+    for (let t = 0; t < changePointIndex0Based; t += 1) {
+      sampleSixFromFortySixInto(rng, scratchPool, rowViews[t]);
+    }
+    // Concursos changePointContest1Based..drawCount [índices changePointIndex0Based..(drawCount - 1)]: nuevo régimen ponderado
+    for (let t = changePointIndex0Based; t < drawCount; t += 1) {
+      sampleSixWeightedWithoutReplacementInto(rng, weights, scratchPool, rowViews[t]);
     }
     return;
   }
@@ -238,7 +273,13 @@ export function generateAlternativeSeriesInto(
   if (spec.alternativeType === 'gradual_marginal') {
     const targetBall = rng.nextIntBelow(46);
     const [start1, end1] = spec.rampRangeContests1Based ?? [1, drawCount];
-    if (start1 < 1 || end1 > drawCount || start1 >= end1) {
+    if (
+      !Number.isSafeInteger(start1) ||
+      !Number.isSafeInteger(end1) ||
+      start1 < 1 ||
+      end1 > drawCount ||
+      start1 >= end1
+    ) {
       throw new RangeError(
         `Rango gradual inválido [${start1}, ${end1}] para drawCount=${drawCount}.`,
       );

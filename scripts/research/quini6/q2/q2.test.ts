@@ -17,6 +17,8 @@ import { buildSeriesSequencesFromDataset, loadAndValidateQ2Inputs } from './inpu
 import type { Q0AuditReportShape } from './input.ts';
 import {
   Q2_PREDEFINED_ALTERNATIVE_SCENARIOS,
+  generateAlternativeSeriesInto,
+  resolveAbruptChangePointIndex0Based,
   runCalibrationAndPowerSuite,
   sampleSixWeightedWithoutReplacementInto,
 } from './power.ts';
@@ -1015,9 +1017,241 @@ describe('Quini 6 Fase Q2 (v1.0.2) — Bloqueo de semilla confirmatoria y enmien
       expect(protocolDoc).toContain(Q2_PROTOCOL_VERSION);
       expect(protocolDoc).toContain('0.80');
       expect(protocolDoc).toContain(Q2_DEFAULT_SEED);
+      expect(protocolDoc).toContain('objetivo convencional de diseño');
+      expect(protocolDoc).toContain('no como umbral estadístico universalmente obligatorio');
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Quini 6 Fase Q2 (v1.0.3) — Frontera 1-based exacta de puntos de cambio abruptos y redacción de potencia 80%', () => {
+  it('convierte changePointContest1Based a índice 0-based antes de generar y rechaza valores fuera de [2, N]', () => {
+    expect(resolveAbruptChangePointIndex0Based(2, 10)).toBe(1);
+    expect(resolveAbruptChangePointIndex0Based(10, 10)).toBe(9);
+    expect(resolveAbruptChangePointIndex0Based(421, 1683)).toBe(420);
+    expect(resolveAbruptChangePointIndex0Based(842, 1683)).toBe(841);
+    expect(resolveAbruptChangePointIndex0Based(1262, 1683)).toBe(1261);
+
+    expect(() => resolveAbruptChangePointIndex0Based(1, 10)).toThrow(RangeError);
+    expect(() => resolveAbruptChangePointIndex0Based(0, 10)).toThrow(RangeError);
+    expect(() => resolveAbruptChangePointIndex0Based(-3, 10)).toThrow(RangeError);
+    expect(() => resolveAbruptChangePointIndex0Based(11, 10)).toThrow(RangeError);
+    expect(() => resolveAbruptChangePointIndex0Based(5.5, 10)).toThrow(RangeError);
+    expect(() => resolveAbruptChangePointIndex0Based(2, 1)).toThrow(RangeError);
+  });
+
+  it('verifica la transición exacta en la frontera para un escenario abrupto sintético', () => {
+    const drawCount = 12;
+    const changePointContest1Based = 7; // índice 0-based = 6 -> concursos 1..6 uniformes (t=0..5), 7..12 ponderados (t=6..11)
+    const cpIdx = resolveAbruptChangePointIndex0Based(changePointContest1Based, drawCount);
+    expect(cpIdx).toBe(6);
+
+    const spec = {
+      scenarioId: 'synth_abrupt_cp7_boundary',
+      alternativeType: 'abrupt_marginal' as const,
+      evaluatedContrastFamily: 'A_marginal_break' as const,
+      weight: 1.5,
+      changePointContest1Based,
+      rampRangeContests1Based: null,
+    };
+
+    // 1. Comparación determinista byte a byte frente a la secuencia esperada (uniforme t<6, ponderado t>=6)
+    const rngGen = new Xoshiro128StarStar('q2-abrupt-boundary-exact');
+    const poolGen = new Uint8Array(46);
+    const flatGen = new Uint8Array(drawCount * 6);
+    const viewsGen = Array.from({ length: drawCount }, (_, t) => flatGen.subarray(t * 6, t * 6 + 6));
+    const weightsGen = new Float64Array(46);
+    generateAlternativeSeriesInto(rngGen, spec, drawCount, flatGen, viewsGen, poolGen, weightsGen);
+
+    const rngRef = new Xoshiro128StarStar('q2-abrupt-boundary-exact');
+    const poolRef = new Uint8Array(46);
+    const flatRef = new Uint8Array(drawCount * 6);
+    const viewsRef = Array.from({ length: drawCount }, (_, t) => flatRef.subarray(t * 6, t * 6 + 6));
+    const weightsRef = new Float64Array(46).fill(1);
+    const expectedTargetBall = rngRef.nextIntBelow(46);
+    weightsRef[expectedTargetBall] = spec.weight;
+    for (let t = 0; t < cpIdx; t += 1) {
+      sampleSixFromFortySixInto(rngRef, poolRef, viewsRef[t]);
+    }
+    for (let t = cpIdx; t < drawCount; t += 1) {
+      sampleSixWeightedWithoutReplacementInto(rngRef, weightsRef, poolRef, viewsRef[t]);
+    }
+    expect(flatGen).toEqual(flatRef);
+
+    // 2. Verificación empírica con peso extremo: concurso 6 (t=5) permanece uniforme (~6/46),
+    // mientras el concurso 7 (t=6) y siguientes (t=7..11) pertenecen al nuevo régimen ponderado.
+    const reps = 400;
+    const extremeSpec = { ...spec, weight: 1_000_000 };
+    const hitsPerContest = new Int32Array(drawCount);
+
+    for (let r = 0; r < reps; r += 1) {
+      const targetCheckRng = new Xoshiro128StarStar(
+        `q2-abrupt-boundary-extreme-rep-${r}`,
+      );
+      const spyRng = new Xoshiro128StarStar(
+        `q2-abrupt-boundary-extreme-rep-${r}`,
+      );
+      const targetBall = spyRng.nextIntBelow(46);
+
+      generateAlternativeSeriesInto(
+        targetCheckRng,
+        extremeSpec,
+        drawCount,
+        flatGen,
+        viewsGen,
+        poolGen,
+        weightsGen,
+      );
+
+      for (let t = 0; t < drawCount; t += 1) {
+        for (let k = 0; k < 6; k += 1) {
+          if (flatGen[t * 6 + k] === targetBall) {
+            hitsPerContest[t] += 1;
+            break;
+          }
+        }
+      }
+    }
+
+    // Concursos 1..6 (t=0..5) deben mantenerse alrededor de 6/46 ≈ 0.1304
+    for (let t = 0; t < cpIdx; t += 1) {
+      const rate = hitsPerContest[t] / reps;
+      expect(rate).toBeLessThan(0.25);
+    }
+    // Concursos 7..12 (t=6..11) deben seleccionar targetBall en el 100% de las réplicas
+    for (let t = cpIdx; t < drawCount; t += 1) {
+      expect(hitsPerContest[t]).toBe(reps);
+    }
+
+    // 3. Validación de extremos válidos (cp=2 y cp=drawCount) e inválidos (cp=1 y cp=drawCount+1)
+    for (const edgeCp of [2, drawCount]) {
+      generateAlternativeSeriesInto(
+        new Xoshiro128StarStar(`edge-${edgeCp}`),
+        { ...spec, changePointContest1Based: edgeCp },
+        drawCount,
+        flatGen,
+        viewsGen,
+        poolGen,
+        weightsGen,
+      );
+    }
+    for (const badCp of [1, drawCount + 1]) {
+      expect(() =>
+        generateAlternativeSeriesInto(
+          new Xoshiro128StarStar(`bad-${badCp}`),
+          { ...spec, changePointContest1Based: badCp },
+          drawCount,
+          flatGen,
+          viewsGen,
+          poolGen,
+          weightsGen,
+        ),
+      ).toThrow(RangeError);
+    }
+  });
+
+  it('audita semánticamente los tres puntos de cambio abruptos predefinidos (421, 842 y 1262) sobre N=1683', () => {
+    const drawCount = 1683;
+    const expectedBreakpoints = [421, 842, 1262] as const;
+
+    const allAbrupt = Q2_PREDEFINED_ALTERNATIVE_SCENARIOS.filter(
+      (s) => s.alternativeType === 'abrupt_marginal',
+    );
+    expect(allAbrupt).toHaveLength(9);
+    for (const s of allAbrupt) {
+      expect(expectedBreakpoints).toContain(s.changePointContest1Based);
+      expect(resolveAbruptChangePointIndex0Based(s.changePointContest1Based!, drawCount)).toBe(
+        s.changePointContest1Based! - 1,
+      );
+    }
+
+    const pool = new Uint8Array(46);
+    const poolRef = new Uint8Array(46);
+    const flat = new Uint8Array(drawCount * 6);
+    const flatRef = new Uint8Array(drawCount * 6);
+    const views = Array.from({ length: drawCount }, (_, t) => flat.subarray(t * 6, t * 6 + 6));
+    const viewsRef = Array.from({ length: drawCount }, (_, t) => flatRef.subarray(t * 6, t * 6 + 6));
+    const weights = new Float64Array(46);
+    const weightsRef = new Float64Array(46);
+
+    for (const cp of expectedBreakpoints) {
+      const spec = Q2_PREDEFINED_ALTERNATIVE_SCENARIOS.find(
+        (s) => s.scenarioId === `abrupt_cp${cp}_w1.50`,
+      )!;
+      expect(spec.changePointContest1Based).toBe(cp);
+      const cpIdx = cp - 1;
+
+      // 1. Verificación determinista bit a bit en N=1683
+      const seed = `q2-audit-abrupt-${cp}`;
+      const rng = new Xoshiro128StarStar(seed);
+      generateAlternativeSeriesInto(rng, spec, drawCount, flat, views, pool, weights);
+
+      const rngRef = new Xoshiro128StarStar(seed);
+      const targetBall = rngRef.nextIntBelow(46);
+      weightsRef.fill(1);
+      weightsRef[targetBall] = spec.weight;
+      for (let t = 0; t < cpIdx; t += 1) {
+        sampleSixFromFortySixInto(rngRef, poolRef, viewsRef[t]);
+      }
+      for (let t = cpIdx; t < drawCount; t += 1) {
+        sampleSixWeightedWithoutReplacementInto(rngRef, weightsRef, poolRef, viewsRef[t]);
+      }
+      expect(flat).toEqual(flatRef);
+
+      // 2. Verificación empírica en la frontera exacta (cp-1 vs cp vs cp+1)
+      const reps = 200;
+      const extremeSpec = { ...spec, weight: 1_000_000 };
+      let hitsBefore = 0;
+      let hitsAtCp = 0;
+      let hitsAfterCp = 0;
+
+      for (let r = 0; r < reps; r += 1) {
+        const repSeed = `q2-audit-abrupt-${cp}-ext-${r}`;
+        const spy = new Xoshiro128StarStar(repSeed);
+        const tb = spy.nextIntBelow(46);
+        generateAlternativeSeriesInto(
+          new Xoshiro128StarStar(repSeed),
+          extremeSpec,
+          drawCount,
+          flat,
+          views,
+          pool,
+          weights,
+        );
+
+        const idxBefore = cpIdx - 1; // concurso 1-based cp - 1 (420, 841, 1261)
+        const idxAtCp = cpIdx; // concurso 1-based cp (421, 842, 1262)
+        const idxAfterCp = cpIdx + 1; // concurso 1-based cp + 1 (422, 843, 1263)
+
+        for (let k = 0; k < 6; k += 1) {
+          if (flat[idxBefore * 6 + k] === tb) hitsBefore += 1;
+          if (flat[idxAtCp * 6 + k] === tb) hitsAtCp += 1;
+          if (flat[idxAfterCp * 6 + k] === tb) hitsAfterCp += 1;
+        }
+      }
+
+      expect(hitsBefore / reps).toBeLessThan(0.25);
+      expect(hitsAtCp).toBe(reps);
+      expect(hitsAfterCp).toBe(reps);
+    }
+  });
+
+  it('expresa la potencia del 80% como objetivo convencional de diseño adoptado y actualiza el esquema a v1.0.3', () => {
+    expect(Q2_SCHEMA_VERSION).toBe('quini6-q2-v1.0.3');
+    expect(Q2_PROTOCOL_VERSION).toBe('v1.0.3');
+
+    const gate = evaluateQ2PowerGate(makeCalibrationSummaryWithPower([]));
+    expect(gate.thresholdRationale).toContain('objetivo convencional de diseño');
+    expect(gate.thresholdRationale).toContain('no como un umbral estadístico universalmente obligatorio');
+    expect(gate.thresholdRationale).not.toContain('estándar estadístico confirmatorio clásico fija');
+
+    const doc = renderQ2ProtocolImplementationMarkdown();
+    expect(doc).toContain('quini6-q2-v1.0.3');
+    expect(doc).toContain('v1.0.2` → `v1.0.3');
+    expect(doc).toContain('421` (índice `420`');
+    expect(doc).toContain('842` (índice `841`');
+    expect(doc).toContain('1262` (índice `1261`');
   });
 });
 
