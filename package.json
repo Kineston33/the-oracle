@@ -22,7 +22,8 @@
     "test:watch": "vitest",
     "seal": "npm run validate && node scripts/seal-records.mjs",
     "validate": "node scripts/validate-archive.mjs",
-    "research:quini6:q0": "node scripts/research/quini6/run-q0-audit.ts"
+    "research:quini6:q0": "node scripts/research/quini6/run-q0-audit.ts",
+    "research:quini6:q1": "node scripts/research/quini6/q1/run-q1.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
