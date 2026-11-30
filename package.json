@@ -25,7 +25,8 @@
     "research:quini6:q0": "node scripts/research/quini6/run-q0-audit.ts",
     "research:quini6:q1": "node scripts/research/quini6/q1/run-q1.ts",
     "research:quini6:q2": "node scripts/research/quini6/q2/run-q2.ts",
-    "research:quini6:q2:null-robustness": "node scripts/research/quini6/q2-null-robustness/run-audit.ts"
+    "research:quini6:q2:null-robustness": "node scripts/research/quini6/q2-null-robustness/run-audit.ts",
+    "research:quini6:q2:null-robustness:v0.1.1": "node scripts/research/quini6/q2-null-robustness/run-v011.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",

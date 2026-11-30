@@ -6,16 +6,20 @@ import {
   generateSortedNullReferenceDistribution,
 } from '../q2/simulation.ts';
 import {
-  FAMILY_A_BALL_VARIANCE,
   computeFamilyAMaxDFast,
   computeFamilyBMaxAbsZFast,
   createFamilyAWorkspace,
   createFamilyBWorkspace,
 } from '../q2/statistics.ts';
 import type { Q2PrimaryFamily } from '../q2/types.ts';
+import {
+  computeManlyApproximateInclusionProbs,
+  summarizeCovarianceSpectrum,
+} from './spectral.ts';
 import type {
-  FamilyEmpiricalCalibrationMetrics,
-  SizeCalibrationClass,
+  EpistemicSizeStatus,
+  FamilyNullCalibrationMetrics,
+  LegacySizeCalibrationClass,
   StationaryGeneratorSpec,
 } from './types.ts';
 import {
@@ -27,36 +31,12 @@ import {
 } from './types.ts';
 
 /**
- * Calcula las probabilidades de inclusión marginales estacionarias exactas bajo aproximación
- * Manly-Wallenius (sum_{j=0}^{45} (1 - u^{w_j}) = 6) mediante bisección de precisión 1e-12.
- * Para pesos iguales devuelve exactamente 6/46 en cada bolilla.
+ * Conserva el nombre exportado para compatibilidad interna: devuelve la aproximación
+ * cerrada de Manly (1974). Para probabilidades exactas y matriz de covarianza 46x46
+ * usar `summarizeCovarianceSpectrum` / `computeExactSequentialInclusionAndCovariance`.
  */
 export function computeWalleniusInclusionProbabilities(weights: readonly number[]): number[] {
-  if (weights.length !== 46) {
-    throw new Error(`Se esperaban 46 pesos; recibidos ${weights.length}.`);
-  }
-  for (let j = 0; j < 46; j += 1) {
-    if (!Number.isFinite(weights[j]) || weights[j] <= 0) {
-      throw new Error(`Peso inválido en bolilla ${j}: ${weights[j]}.`);
-    }
-  }
-
-  let lo = 1e-12;
-  let hi = 1 - 1e-12;
-  for (let iter = 0; iter < 100; iter += 1) {
-    const mid = 0.5 * (lo + hi);
-    let expectedSum = 0;
-    for (let j = 0; j < 46; j += 1) {
-      expectedSum += 1 - Math.pow(mid, weights[j]);
-    }
-    if (expectedSum > 6) {
-      lo = mid;
-    } else {
-      hi = mid;
-    }
-  }
-  const uStar = 0.5 * (lo + hi);
-  return weights.map((w) => 1 - Math.pow(uStar, w));
+  return computeManlyApproximateInclusionProbs(weights);
 }
 
 function makeScenarioSpec(params: {
@@ -67,26 +47,18 @@ function makeScenarioSpec(params: {
   weights: number[];
   serialDependence: StationaryGeneratorSpec['serialDependence'];
 }): StationaryGeneratorSpec {
-  const probs = computeWalleniusInclusionProbabilities(params.weights);
-  let traceNum = 0;
-  let dispSum = 0;
+  const spectrum = summarizeCovarianceSpectrum(params.weights);
   let minP = 1;
   let maxP = 0;
-  for (const p of probs) {
-    const v = p * (1 - p);
-    traceNum += v;
-    const ratio = v / FAMILY_A_BALL_VARIANCE;
-    dispSum += ratio * ratio;
+  for (const p of spectrum.exactInclusionProbs) {
     if (p < minP) minP = p;
     if (p > maxP) maxP = p;
   }
   return {
     ...params,
-    walleniusInclusionProbs: probs,
-    varianceTraceRatioVsUniform: traceNum / (46 * FAMILY_A_BALL_VARIANCE),
-    eigenvalueDispersionProxyVsUniform: dispSum / 46,
-    minInclusionProb: minP,
-    maxInclusionProb: maxP,
+    exactCovarianceSpectrum: spectrum,
+    minExactInclusionProb: minP,
+    maxExactInclusionProb: maxP,
   };
 }
 
@@ -154,7 +126,7 @@ export function buildStationaryRobustnessScenarios(): StationaryGeneratorSpec[] 
       scenarioId: 'single_extreme_w8.00',
       hypothesisClass: 'iid_stationary_nonuniform',
       label: '1 bolilla con peso extremo 8.00 (IID estacionario)',
-      parameterSummary: 'w_0 = 8.00; w_{1..45} = 1.00 (pi_0 ≈ 0.64, pi_0(1-pi_0) ≈ 0.23)',
+      parameterSummary: 'w_0 = 8.00; w_{1..45} = 1.00 (pi_0 ≈ 0.645, pi_0(1-pi_0) ≈ 0.229)',
       weights: wSingle800,
       serialDependence: null,
     }),
@@ -203,9 +175,6 @@ export function buildStationaryRobustnessScenarios(): StationaryGeneratorSpec[] 
   ];
 }
 
-/**
- * Valida que cada concurso generado tenga exactamente 6 bolillas distintas en [0, 45].
- */
 export function assertValidSixBallSequence(drawsFlat: Uint8Array, drawCount: number): void {
   if (drawsFlat.length !== drawCount * 6) {
     throw new Error(`Longitud inválida de drawsFlat: ${drawsFlat.length} != ${drawCount * 6}`);
@@ -240,10 +209,6 @@ export function createStationaryScratch(weights: readonly number[]): StationaryS
   };
 }
 
-/**
- * Generador estacionario aislado que reutiliza `sampleSixWeightedWithoutReplacementInto`
- * manteniendo pesos constantes en toda la secuencia (y soporta cadenas estacionarias dependientes).
- */
 export function generateStationarySequenceInto(
   rng: Xoshiro128StarStar,
   spec: StationaryGeneratorSpec,
@@ -303,7 +268,6 @@ export function generateStationarySequenceInto(
     return;
   }
 
-  // weighted_sticky_renewal
   const q = spec.serialDependence.persistenceProbability;
   sampleSixWeightedWithoutReplacementInto(rng, weights, pool, rowViews[0]);
   for (let t = 1; t < drawCount; t += 1) {
@@ -315,10 +279,19 @@ export function generateStationarySequenceInto(
   }
 }
 
+export function classifyEpistemicSizeStatus(
+  ci95: [number, number],
+  nominalAlpha: number,
+): EpistemicSizeStatus {
+  if (ci95[0] > nominalAlpha) return 'EVIDENCE_OF_ANTI_CONSERVATISM';
+  if (ci95[1] < nominalAlpha) return 'EVIDENCE_OF_CONSERVATISM';
+  return 'COMPATIBLE_WITH_NOMINAL';
+}
+
 export function classifyEmpiricalSize(
   ci95: [number, number],
   nominalAlpha: number,
-): SizeCalibrationClass {
+): LegacySizeCalibrationClass {
   if (ci95[0] > nominalAlpha) return 'ANTI_CONSERVATIVE';
   if (ci95[1] < nominalAlpha) return 'CONSERVATIVE';
   return 'NOMINAL';
@@ -396,15 +369,15 @@ export function generateSortedScenarioReferenceDistribution(options: {
   return stats;
 }
 
-export function evaluateObservedStatsAgainstReferences(params: {
+export function evaluateObservedStatsAsNullCalibration(params: {
   family: Q2PrimaryFamily;
   stats: Float64Array;
   zeroVarianceTotal: number;
   uniformSortedRef: Float64Array;
   scenarioSortedRef: Float64Array;
 }): {
-  vsUniform: FamilyEmpiricalCalibrationMetrics;
-  vsScenarioSpecific: FamilyEmpiricalCalibrationMetrics;
+  vsUniform: FamilyNullCalibrationMetrics;
+  vsScenarioSpecific: FamilyNullCalibrationMetrics;
 } {
   const { family, stats, zeroVarianceTotal, uniformSortedRef, scenarioSortedRef } = params;
   const m = stats.length;
@@ -428,15 +401,16 @@ export function evaluateObservedStatsAgainstReferences(params: {
   }
 
   const buildRow = (
-    referenceModel: FamilyEmpiricalCalibrationMetrics['referenceModel'],
+    referenceModel: FamilyNullCalibrationMetrics['referenceModel'],
     refLen: number,
     r005: number,
     r000625: number,
-  ): FamilyEmpiricalCalibrationMetrics => {
+  ): FamilyNullCalibrationMetrics => {
     const est005 = computeMonteCarloPValue(r005, m);
     const est000625 = computeMonteCarloPValue(r000625, m);
     return {
       family,
+      evaluationRole: 'NULL_CALIBRATION',
       referenceModel,
       referenceReplicates: refLen,
       evaluatedSequences: m,
@@ -444,12 +418,14 @@ export function evaluateObservedStatsAgainstReferences(params: {
       empiricalFprAt005: est005.exceedanceRate,
       seAt005: est005.standardError,
       ci95At005: est005.ci95,
-      classificationAt005: classifyEmpiricalSize(est005.ci95, Q2_NR_ALPHA_005),
+      wilsonWidthAt005: est005.ci95[1] - est005.ci95[0],
+      epistemicStatusAt005: classifyEpistemicSizeStatus(est005.ci95, Q2_NR_ALPHA_005),
       rejectionsAt000625: r000625,
       empiricalFprAt000625: est000625.exceedanceRate,
       seAt000625: est000625.standardError,
       ci95At000625: est000625.ci95,
-      classificationAt000625: classifyEmpiricalSize(est000625.ci95, Q2_NR_ALPHA_CONSERVATIVE),
+      wilsonWidthAt000625: est000625.ci95[1] - est000625.ci95[0],
+      epistemicStatusAt000625: classifyEpistemicSizeStatus(est000625.ci95, Q2_NR_ALPHA_CONSERVATIVE),
       observedStatSummary: statSummary,
       zeroVarianceOrUndefinedPairsTotal: zeroVarianceTotal,
     };

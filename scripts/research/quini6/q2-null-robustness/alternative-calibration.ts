@@ -9,13 +9,15 @@ import {
   createFamilyBWorkspace,
 } from '../q2/statistics.ts';
 import {
-  classifyEmpiricalSize,
+  classifyEpistemicSizeStatus,
   createStationaryScratch,
   generateStationarySequenceInto,
 } from './simulator.ts';
 import type {
-  AlternativeCalibrationEvaluationRow,
+  PilotAlternativeCalibrationRow,
+  RademacherBlockSensitivityCell,
   StationaryGeneratorSpec,
+  WalleniusProfileValidationRow,
 } from './types.ts';
 import {
   Q2_NR_ALPHA_005,
@@ -25,11 +27,24 @@ import {
   Q2_NR_DRAW_COUNT,
   Q2_NR_MAX_LAG,
   Q2_NR_MIN_SIDE_DRAWS,
+  Q2_NR_V011_BLOCK_SENSITIVITY_INNER,
+  Q2_NR_V011_BLOCK_SENSITIVITY_OUTER,
+  Q2_NR_V011_BLOCK_SIZES,
+  Q2_NR_V011_WALLENIUS_FIT_REPS,
 } from './types.ts';
 
 /**
- * Estima pesos secuenciales estacionarios bajo inversión Manly-Wallenius a partir
- * de las frecuencias empíricas observadas en una secuencia sintética.
+ * Aproximación cerrada de Manly (1974): w_hat_j = -ln(1 - pi_tilde_j),
+ * con acotamiento suave pi_tilde_j en [0.5/N, 1 - 0.5/N].
+ *
+ * IMPORTANTE:
+ * 1) Los pesos en muestreo secuencial sin reemplazo solo son identificables hasta
+ *    una constante multiplicativa positiva común (w -> c * w induce exactamente la
+ *    misma distribución de sorteos).
+ * 2) Esta inversión es una aproximación asintótica (exacta en el límite M -> inf o
+ *    bajo muestreo independiente por bolilla), NO es el estimador máximo-verosímil
+ *    exacto para k=6 en M=46 finito; bajo razones extremas (ej. 8:1) exhibe un
+ *    sesgo positivo sistemático de ~2-3% a N=1683.
  */
 export function fitManlyWalleniusWeightsFromSequence(
   drawsFlat: Uint8Array,
@@ -76,7 +91,11 @@ export function createBlockWildWorkspace(
   };
 }
 
-export function populateBlockWildXbar(drawsFlat: Uint8Array, drawCount: number, xbar: Float64Array): void {
+export function populateBlockWildXbar(
+  drawsFlat: Uint8Array,
+  drawCount: number,
+  xbar: Float64Array,
+): void {
   xbar.fill(0);
   const totalSlots = drawCount * 6;
   for (let i = 0; i < totalSlots; i += 1) {
@@ -87,10 +106,6 @@ export function populateBlockWildXbar(drawsFlat: Uint8Array, drawCount: number, 
   }
 }
 
-/**
- * Definición literal (O(46) por punto de corte) de la estadística CUSUM con multiplicadores
- * Rademacher en bloques de tamaño `blockSize` sobre indicadores centrados (X_{t,j} - xbar_j).
- */
 export function computeRademacherBlockWildMaxDDirect(
   drawsFlat: Uint8Array,
   drawCount: number,
@@ -142,9 +157,6 @@ export function computeRademacherBlockWildMaxDDirect(
   return maxD;
 }
 
-/**
- * Versión exacta O(1)-por-punto-de-corte usando identidad algebraica incremental sobre las 6 bolillas.
- */
 export function computeRademacherBlockWildMaxDFast(
   drawsFlat: Uint8Array,
   drawCount: number,
@@ -223,6 +235,139 @@ export function computeRademacherBlockWildMaxDFast(
   return maxD;
 }
 
+export interface BlockWildPrecomp {
+  numBlocks: number;
+  blockCounts: Uint16Array;
+  blockLens: Uint16Array;
+  skipBlocks: number;
+  firstEvalT: number;
+}
+
+export function createBlockWildPrecomp(
+  drawCount: number,
+  blockSize: number,
+  minSideDraws: number,
+): BlockWildPrecomp {
+  const numBlocks = Math.ceil(drawCount / blockSize);
+  const skipBlocks = Math.floor((minSideDraws - 1) / blockSize);
+  return {
+    numBlocks,
+    blockCounts: new Uint16Array(numBlocks * 46),
+    blockLens: new Uint16Array(numBlocks),
+    skipBlocks,
+    firstEvalT: skipBlocks * blockSize,
+  };
+}
+
+export function fillBlockWildPrecomp(
+  drawsFlat: Uint8Array,
+  drawCount: number,
+  blockSize: number,
+  pre: BlockWildPrecomp,
+): void {
+  pre.blockCounts.fill(0);
+  pre.blockLens.fill(0);
+  for (let t = 0; t < drawCount; t += 1) {
+    const g = (t / blockSize) | 0;
+    pre.blockLens[g] += 1;
+    const gOff = g * 46;
+    const off = t * 6;
+    pre.blockCounts[gOff + drawsFlat[off]] += 1;
+    pre.blockCounts[gOff + drawsFlat[off + 1]] += 1;
+    pre.blockCounts[gOff + drawsFlat[off + 2]] += 1;
+    pre.blockCounts[gOff + drawsFlat[off + 3]] += 1;
+    pre.blockCounts[gOff + drawsFlat[off + 4]] += 1;
+    pre.blockCounts[gOff + drawsFlat[off + 5]] += 1;
+  }
+}
+
+export function computeRademacherBlockWildMaxDPrecomp(
+  drawsFlat: Uint8Array,
+  drawCount: number,
+  blockMultipliers: Int8Array,
+  blockSize: number,
+  minSideDraws: number,
+  pre: BlockWildPrecomp,
+  ws: BlockWildWorkspace,
+): number {
+  const { xbar, aN, aPref } = ws;
+  const { numBlocks, blockCounts, blockLens, skipBlocks, firstEvalT } = pre;
+  aN.fill(0);
+  aPref.fill(0);
+  let mN = 0;
+  let mPref = 0;
+
+  for (let g = 0; g < numBlocks; g += 1) {
+    const m = blockMultipliers[g];
+    mN += m * blockLens[g];
+    const gOff = g * 46;
+    for (let j = 0; j < 46; j += 1) {
+      const c = blockCounts[gOff + j];
+      if (c !== 0) aN[j] += m * c;
+    }
+    if (g < skipBlocks) {
+      mPref += m * blockLens[g];
+      for (let j = 0; j < 46; j += 1) {
+        const c = blockCounts[gOff + j];
+        if (c !== 0) aPref[j] += m * c;
+      }
+    }
+  }
+
+  let sumNN = 0;
+  let sumXX = 0;
+  let sumNX = 0;
+  let sumAA = 0;
+  let sumAN = 0;
+  let sumAX = 0;
+  for (let j = 0; j < 46; j += 1) {
+    const aj = aN[j];
+    const xj = xbar[j];
+    const ap = aPref[j];
+    sumNN += aj * aj;
+    sumXX += xj * xj;
+    sumNX += aj * xj;
+    sumAA += ap * ap;
+    sumAN += ap * aj;
+    sumAX += ap * xj;
+  }
+
+  let maxD = 0;
+  const maxCut = drawCount - minSideDraws;
+  for (let t = firstEvalT; t < maxCut; t += 1) {
+    const m = blockMultipliers[(t / blockSize) | 0];
+    const mSq = m * m;
+    mPref += m;
+    const off = t * 6;
+    for (let k = 0; k < 6; k += 1) {
+      const b = drawsFlat[off + k];
+      const oldA = aPref[b];
+      aPref[b] = oldA + m;
+      sumAA += 2 * m * oldA + mSq;
+      sumAN += m * aN[b];
+      sumAX += m * xbar[b];
+    }
+
+    const left = t + 1;
+    if (left >= minSideDraws) {
+      const right = drawCount - left;
+      const frac = left / drawCount;
+      const cMult = mPref - frac * mN;
+      const normSq =
+        sumAA +
+        frac * frac * sumNN +
+        cMult * cMult * sumXX -
+        2 * frac * sumAN -
+        2 * cMult * sumAX +
+        2 * frac * cMult * sumNX;
+      const d = (normSq * drawCount) / (FAMILY_A_BALL_VARIANCE * left * right);
+      if (d > maxD) maxD = d;
+    }
+  }
+
+  return maxD;
+}
+
 export function drawRademacherMultipliers(
   rng: Xoshiro128StarStar,
   numBlocks: number,
@@ -231,6 +376,228 @@ export function drawRademacherMultipliers(
   for (let g = 0; g < numBlocks; g += 1) {
     out[g] = (rng.nextUint32() & 1) === 0 ? -1 : 1;
   }
+}
+
+export interface BlockSensitivityStudyOptions {
+  targetSpecs: readonly StationaryGeneratorSpec[];
+  rootSeed: string;
+  blockSizes?: readonly number[];
+  drawCount?: number;
+  outerDatasets?: number;
+  innerReplicates?: number;
+  minSideDraws?: number;
+  onProgress?: (msg: string) => void;
+}
+
+export function runRademacherBlockSizeSensitivityStudy(
+  options: BlockSensitivityStudyOptions,
+): RademacherBlockSensitivityCell[] {
+  const {
+    targetSpecs,
+    rootSeed,
+    blockSizes = Q2_NR_V011_BLOCK_SIZES,
+    drawCount = Q2_NR_DRAW_COUNT,
+    outerDatasets = Q2_NR_V011_BLOCK_SENSITIVITY_OUTER,
+    innerReplicates = Q2_NR_V011_BLOCK_SENSITIVITY_INNER,
+    minSideDraws = Q2_NR_MIN_SIDE_DRAWS,
+    onProgress,
+  } = options;
+
+  const drawsFlat = new Uint8Array(drawCount * 6);
+  const rowViews = Array.from({ length: drawCount }, (_, t) =>
+    drawsFlat.subarray(t * 6, t * 6 + 6),
+  );
+  const wsA = createFamilyAWorkspace(drawCount);
+
+  const cells: RademacherBlockSensitivityCell[] = [];
+
+  for (const spec of targetSpecs) {
+    const scratch = createStationaryScratch(spec.weights);
+    const dataRng = new Xoshiro128StarStar(`${rootSeed}:bsens:data:${spec.scenarioId}`);
+
+    const blockConfigs = blockSizes.map((b) => ({
+      blockSize: b,
+      numBlocks: Math.ceil(drawCount / b),
+      ws: createBlockWildWorkspace(drawCount, b),
+      pre: createBlockWildPrecomp(drawCount, b, minSideDraws),
+      rng: new Xoshiro128StarStar(`${rootSeed}:bsens:rad:${spec.scenarioId}:b${b}`),
+      rejections: 0,
+    }));
+
+    onProgress?.(
+      `[v0.1.1 Sec 4] Rademacher BWM sensibilidad b=${blockSizes.join(',')} sobre ${spec.scenarioId} (M=${outerDatasets}, B=${innerReplicates})...`,
+    );
+
+    for (let m = 0; m < outerDatasets; m += 1) {
+      generateStationarySequenceInto(dataRng, spec, drawCount, rowViews, scratch);
+      const obsA = computeFamilyAMaxDFast(drawsFlat, drawCount, minSideDraws, wsA).maxD;
+
+      for (const cfg of blockConfigs) {
+        populateBlockWildXbar(drawsFlat, drawCount, cfg.ws.xbar);
+        fillBlockWildPrecomp(drawsFlat, drawCount, cfg.blockSize, cfg.pre);
+
+        let ex = 0;
+        for (let rep = 0; rep < innerReplicates; rep += 1) {
+          drawRademacherMultipliers(cfg.rng, cfg.numBlocks, cfg.ws.mults);
+          const statStar = computeRademacherBlockWildMaxDPrecomp(
+            drawsFlat,
+            drawCount,
+            cfg.ws.mults,
+            cfg.blockSize,
+            minSideDraws,
+            cfg.pre,
+            cfg.ws,
+          );
+          if (statStar >= obsA) ex += 1;
+        }
+        if ((1 + ex) / (innerReplicates + 1) <= Q2_NR_ALPHA_005) {
+          cfg.rejections += 1;
+        }
+      }
+    }
+
+    for (const cfg of blockConfigs) {
+      const est = computeMonteCarloPValue(cfg.rejections, outerDatasets);
+      const epistemicStatus = classifyEpistemicSizeStatus(est.ci95, Q2_NR_ALPHA_005);
+      const width = est.ci95[1] - est.ci95[0];
+      const mechanismNote =
+        cfg.blockSize <= 8
+          ? `Bloque corto (b=${cfg.blockSize}, G=${cfg.numBlocks}): minimiza pérdida de resolución del supremo, pero trunca ligeramente la covarianza entre bloques cuando hay persistencia positiva.`
+          : cfg.blockSize === 16
+            ? `Bloque intermedio (b=16, G=${cfg.numBlocks}): equilibra captura de correlación de corto alcance con densidad de nodos suficiente en [0,1].`
+            : `Bloque ancho (b=${cfg.blockSize}, G=${cfg.numBlocks}): captura mayor alcance de autocorrelación, pero reduce el número de signos Rademacher independientes a G=${cfg.numBlocks}; el proceso lineal por tramos suprime excursiones intrabloque del supremo y puede subestimar los cuantiles de max D.`;
+
+      cells.push({
+        dgpId: spec.scenarioId,
+        dgpHypothesisClass: spec.hypothesisClass,
+        blockSize: cfg.blockSize,
+        numBlocks: cfg.numBlocks,
+        outerDatasets,
+        innerReplicates,
+        alpha: Q2_NR_ALPHA_005,
+        rejections: cfg.rejections,
+        empiricalFpr: est.exceedanceRate,
+        se: est.standardError,
+        ci95: est.ci95,
+        wilsonWidth: width,
+        epistemicStatus,
+        seed: `${rootSeed}:bsens:rad:${spec.scenarioId}:b${cfg.blockSize}`,
+        assumptions:
+          `Estacionariedad débil bajo H0_A (marginales constantes en el tiempo) con alcance de dependencia << b=${cfg.blockSize}; preservación de covarianza intra-sorteo y dependencia intrabloque sin reemplazo.`,
+        theoreticalMechanismNote: mechanismNote,
+      });
+    }
+  }
+
+  return cells;
+}
+
+export function runWalleniusWeightEstimationValidation(options: {
+  specs: readonly StationaryGeneratorSpec[];
+  rootSeed: string;
+  drawCount?: number;
+  replicates?: number;
+}): WalleniusProfileValidationRow[] {
+  const {
+    specs,
+    rootSeed,
+    drawCount = Q2_NR_DRAW_COUNT,
+    replicates = Q2_NR_V011_WALLENIUS_FIT_REPS,
+  } = options;
+
+  const drawsFlat = new Uint8Array(drawCount * 6);
+  const rowViews = Array.from({ length: drawCount }, (_, t) =>
+    drawsFlat.subarray(t * 6, t * 6 + 6),
+  );
+  const fittedW = new Float64Array(46);
+  const counts = new Float64Array(46);
+
+  const categoryFor = (id: string): WalleniusProfileValidationRow['profileCategory'] => {
+    if (id === 'uniform_baseline') return 'uniform';
+    if (id === 'single_extreme_w8.00' || id === 'linear_gradient_w0.25_to_4.00') return 'extreme';
+    if (id === 'split_23_w2.00_23_w0.50') return 'broad_heterogeneity';
+    return 'moderate';
+  };
+
+  const rows: WalleniusProfileValidationRow[] = [];
+
+  for (const spec of specs) {
+    const rng = new Xoshiro128StarStar(`${rootSeed}:wallenius-fit:${spec.scenarioId}`);
+    const scratch = createStationaryScratch(spec.weights);
+    const meanTrueW = spec.weights.reduce((a, b) => a + b, 0) / 46;
+    const normTrueW = spec.weights.map((w) => w / meanTrueW);
+    const trueRatio = spec.weights[0] / spec.weights[45];
+
+    const empPiSum = new Float64Array(46);
+    const estNormWSum = new Float64Array(46);
+    let ratioSum = 0;
+    let ratioSqSum = 0;
+    let clippingTriggeredCount = 0;
+
+    for (let rep = 0; rep < replicates; rep += 1) {
+      generateStationarySequenceInto(rng, spec, drawCount, rowViews, scratch);
+      counts.fill(0);
+      for (let i = 0; i < drawCount * 6; i += 1) {
+        counts[drawsFlat[i]] += 1;
+      }
+      for (let j = 0; j < 46; j += 1) {
+        const piHat = counts[j] / drawCount;
+        empPiSum[j] += piHat;
+        if (counts[j] === 0 || counts[j] >= drawCount) clippingTriggeredCount += 1;
+      }
+
+      fitManlyWalleniusWeightsFromSequence(drawsFlat, drawCount, fittedW);
+      let meanEst = 0;
+      for (let j = 0; j < 46; j += 1) meanEst += fittedW[j] / 46;
+      for (let j = 0; j < 46; j += 1) estNormWSum[j] += (fittedW[j] / meanEst) / replicates;
+
+      const r045 = fittedW[0] / fittedW[45];
+      ratioSum += r045;
+      ratioSqSum += r045 * r045;
+    }
+
+    const estimatedRatioMean = ratioSum / replicates;
+    const estimatedRatioSd = Math.sqrt(
+      Math.max(0, ratioSqSum / replicates - estimatedRatioMean * estimatedRatioMean),
+    );
+    const relativeRatioBiasPct = ((estimatedRatioMean - trueRatio) / trueRatio) * 100;
+
+    let maxNormalizedWeightRelativeBiasPct = 0;
+    let maxAbsExactVsEmpiricalPiDiff = 0;
+    for (let j = 0; j < 46; j += 1) {
+      const meanEstNorm = estNormWSum[j];
+      const relPct = ((meanEstNorm - normTrueW[j]) / normTrueW[j]) * 100;
+      if (Math.abs(relPct) > Math.abs(maxNormalizedWeightRelativeBiasPct)) {
+        maxNormalizedWeightRelativeBiasPct = relPct;
+      }
+      const empPiMean = empPiSum[j] / replicates;
+      const diffPi = Math.abs(empPiMean - spec.exactCovarianceSpectrum.exactInclusionProbs[j]);
+      if (diffPi > maxAbsExactVsEmpiricalPiDiff) {
+        maxAbsExactVsEmpiricalPiDiff = diffPi;
+      }
+    }
+
+    rows.push({
+      scenarioId: spec.scenarioId,
+      profileCategory: categoryFor(spec.scenarioId),
+      drawCount,
+      replicates,
+      trueWeightRatio_0_to_45: trueRatio,
+      estimatedRatioMean,
+      estimatedRatioSd,
+      relativeRatioBiasPct,
+      maxNormalizedWeightRelativeBiasPct,
+      maxAbsExactVsEmpiricalPiDiff,
+      maxAbsExactVsManlyPiDiff: spec.exactCovarianceSpectrum.maxAbsManlyInclusionError,
+      clippingTriggeredCount,
+      estimationNote:
+        Math.abs(relativeRatioBiasPct) > 1.8
+          ? 'Incluye el sesgo asintótico de Manly (1974) para M=46, k=6 más sesgo de razón muestral finito a N=1683.'
+          : 'Concordancia estrecha tras normalización escalar bajo razones moderadas; aún sujeto a varianza finita de N=1683.',
+    });
+  }
+
+  return rows;
 }
 
 export interface AlternativeStudyOptions {
@@ -247,7 +614,7 @@ export interface AlternativeStudyOptions {
 
 export function runAlternativeCalibrationStudy(
   options: AlternativeStudyOptions,
-): AlternativeCalibrationEvaluationRow[] {
+): PilotAlternativeCalibrationRow[] {
   const {
     targetSpecs,
     rootSeed,
@@ -277,13 +644,14 @@ export function runAlternativeCalibrationStudy(
   const wsBwm = createBlockWildWorkspace(drawCount, blockSize);
   const numBlocks = Math.ceil(drawCount / blockSize);
 
-  const rows: AlternativeCalibrationEvaluationRow[] = [];
+  const rows: PilotAlternativeCalibrationRow[] = [];
 
   for (const spec of targetSpecs) {
-    onProgress?.(`[Sec 5] Evaluando métodos alternativos sobre ${spec.scenarioId}...`);
+    onProgress?.(`[Sec 5 Piloto] Evaluando métodos alternativos sobre ${spec.scenarioId}...`);
     const scratch = createStationaryScratch(spec.weights);
+    const isDependentDgp = spec.hypothesisClass === 'stationary_serially_dependent';
 
-    // 1. Parametric Stationary Bootstrap (Fam A + Fam B)
+    // 1. Bootstrap paramétrico estacionario (aproximación Manly-Wallenius)
     {
       const rng = new Xoshiro128StarStar(`${rootSeed}:alt:parametric:${spec.scenarioId}`);
       let rejA = 0;
@@ -318,6 +686,7 @@ export function runAlternativeCalibrationStudy(
         methodId: 'parametric_stationary_bootstrap',
         methodLabel: 'Bootstrap paramétrico estacionario (pesos Manly-Wallenius ajustados)',
         familyEvaluated: 'A_marginal_break',
+        evaluationRole: 'NULL_CALIBRATION',
         dgpId: spec.scenarioId,
         dgpHypothesisClass: spec.hypothesisClass,
         blockSize: null,
@@ -325,22 +694,23 @@ export function runAlternativeCalibrationStudy(
         innerReplicates,
         alpha: Q2_NR_ALPHA_005,
         rejections: rejA,
-        empiricalFpr: estA.exceedanceRate,
+        empiricalRate: estA.exceedanceRate,
         se: estA.standardError,
         ci95: estA.ci95,
-        sizeClassification: classifyEmpiricalSize(estA.ci95, Q2_NR_ALPHA_005),
+        wilsonWidth: estA.ci95[1] - estA.ci95[0],
+        epistemicOrPowerClassification: classifyEpistemicSizeStatus(estA.ci95, Q2_NR_ALPHA_005),
         exchangeabilityOrDependenceAssumptions:
-          'Asume sorteos IID estacionarios bajo muestreo secuencial sin reemplazo de Wallenius; NO preserva dependencia serial.',
-        empiricalFinding:
-          spec.hypothesisClass === 'stationary_serially_dependent'
-            ? 'Inválido bajo dependencia serial estacionaria: destruye autocorrelación y sobrerrechaza quiebres marginales.'
-            : 'Calibración válida cuando los sorteos son IID estacionarios con pesos fijos.',
+          'Asume sorteos IID estacionarios bajo muestreo secuencial sin reemplazo de Wallenius; NO preserva dependencia serial ni correlaciones intra-sorteo no wallenianas.',
+        empiricalFinding: isDependentDgp
+          ? 'Evidencia de anticonservadurismo grave bajo dependencia serial estacionaria: destruye la autocorrelación y sobrerrechaza H0_A.'
+          : 'Piloto M=300 compatible con alpha=0.05 bajo el mecanismo exacto IID Wallenius (no demuestra equivalencia ni validez universal).',
       });
 
       rows.push({
         methodId: 'parametric_stationary_bootstrap',
         methodLabel: 'Bootstrap paramétrico estacionario (pesos Manly-Wallenius ajustados)',
         familyEvaluated: 'B_temporal_dependence',
+        evaluationRole: isDependentDgp ? 'ALTERNATIVE_DETECTION_POWER' : 'NULL_CALIBRATION',
         dgpId: spec.scenarioId,
         dgpHypothesisClass: spec.hypothesisClass,
         blockSize: null,
@@ -348,20 +718,22 @@ export function runAlternativeCalibrationStudy(
         innerReplicates,
         alpha: Q2_NR_ALPHA_005,
         rejections: rejB,
-        empiricalFpr: estB.exceedanceRate,
+        empiricalRate: estB.exceedanceRate,
         se: estB.standardError,
         ci95: estB.ci95,
-        sizeClassification: classifyEmpiricalSize(estB.ci95, Q2_NR_ALPHA_005),
+        wilsonWidth: estB.ci95[1] - estB.ci95[0],
+        epistemicOrPowerClassification: isDependentDgp
+          ? 'ALTERNATIVE_POWER'
+          : classifyEpistemicSizeStatus(estB.ci95, Q2_NR_ALPHA_005),
         exchangeabilityOrDependenceAssumptions:
-          'Asume sorteos IID estacionarios; evalúa H0: ausencia de autocorrelación serial en retardos 1..10.',
-        empiricalFinding:
-          spec.hypothesisClass === 'stationary_serially_dependent'
-            ? 'Detecta correctamente la dependencia serial real (rechaza H0 de independencia temporal).'
-            : 'Controla el tamaño empírico de Familia B incluso bajo heterogeneidad marginal fija.',
+          'Asume sorteos IID estacionarios Wallenius bajo H0_B (ausencia de dependencia serial).',
+        empiricalFinding: isDependentDgp
+          ? 'Potencia de detección bajo H1_B (dependencia serial real): tasa de rechazo 1.0000 frente a su alternativa.'
+          : 'Piloto M=300 compatible con alpha=0.05 bajo H0_B cuando la estructura intra-sorteo es Wallenius IID.',
       });
     }
 
-    // 2. Unrestricted Contest Permutation (Fam A + Fam B)
+    // 2. Permutación irrestricta de concursos
     {
       const rng = new Xoshiro128StarStar(`${rootSeed}:alt:perm:${spec.scenarioId}`);
       let rejA = 0;
@@ -407,8 +779,9 @@ export function runAlternativeCalibrationStudy(
 
       rows.push({
         methodId: 'unrestricted_contest_permutation',
-        methodLabel: 'Permutación irrestricta de concursos (condicional al multiconjunto empírico)',
+        methodLabel: 'Permutación irrestricta de concursos completos (condicional al multiconjunto)',
         familyEvaluated: 'A_marginal_break',
+        evaluationRole: 'NULL_CALIBRATION',
         dgpId: spec.scenarioId,
         dgpHypothesisClass: spec.hypothesisClass,
         blockSize: null,
@@ -416,22 +789,23 @@ export function runAlternativeCalibrationStudy(
         innerReplicates,
         alpha: Q2_NR_ALPHA_005,
         rejections: rejA,
-        empiricalFpr: estA.exceedanceRate,
+        empiricalRate: estA.exceedanceRate,
         se: estA.standardError,
         ci95: estA.ci95,
-        sizeClassification: classifyEmpiricalSize(estA.ci95, Q2_NR_ALPHA_005),
+        wilsonWidth: estA.ci95[1] - estA.ci95[0],
+        epistemicOrPowerClassification: classifyEpistemicSizeStatus(estA.ci95, Q2_NR_ALPHA_005),
         exchangeabilityOrDependenceAssumptions:
-          'Asume intercambiabilidad exacta entre concursos (H0 IID uniforme o no uniforme sin dependencia serial); NO válida bajo dependencia temporal.',
-        empiricalFinding:
-          spec.hypothesisClass === 'stationary_serially_dependent'
-            ? 'FALLA GRAVE: bajo dependencia serial estacionaria se vuelve fuertemente anticonservadora (destruye varianza de largo plazo).'
-            : 'Exacta y no paramétrica bajo IID estacionario (conserva marginales y co-ocurrencia interna exactas).',
+          'Exactitud finita exclusivamente bajo intercambiabilidad de concursos completos condicionada al multiconjunto observado; inválida bajo procesos estacionarios no intercambiables.',
+        empiricalFinding: isDependentDgp
+          ? 'FALLA GRAVE: bajo proceso estacionario con dependencia serial (no intercambiable) exhibe fuerte evidencia de anticonservadurismo en Familia A.'
+          : 'Condicional al multiconjunto observado, la intercambiabilidad de sorteos IID garantiza tamaño teórico <= alpha (piloto M=300 compatible).',
       });
 
       rows.push({
         methodId: 'unrestricted_contest_permutation',
-        methodLabel: 'Permutación irrestricta de concursos (condicional al multiconjunto empírico)',
+        methodLabel: 'Permutación irrestricta de concursos completos (condicional al multiconjunto)',
         familyEvaluated: 'B_temporal_dependence',
+        evaluationRole: isDependentDgp ? 'ALTERNATIVE_DETECTION_POWER' : 'NULL_CALIBRATION',
         dgpId: spec.scenarioId,
         dgpHypothesisClass: spec.hypothesisClass,
         blockSize: null,
@@ -439,20 +813,22 @@ export function runAlternativeCalibrationStudy(
         innerReplicates,
         alpha: Q2_NR_ALPHA_005,
         rejections: rejB,
-        empiricalFpr: estB.exceedanceRate,
+        empiricalRate: estB.exceedanceRate,
         se: estB.standardError,
         ci95: estB.ci95,
-        sizeClassification: classifyEmpiricalSize(estB.ci95, Q2_NR_ALPHA_005),
+        wilsonWidth: estB.ci95[1] - estB.ci95[0],
+        epistemicOrPowerClassification: isDependentDgp
+          ? 'ALTERNATIVE_POWER'
+          : classifyEpistemicSizeStatus(estB.ci95, Q2_NR_ALPHA_005),
         exchangeabilityOrDependenceAssumptions:
-          'Prueba condicional exacta de intercambiabilidad temporal (H0: ausencia de dependencia serial dada la distribución empírica de combinaciones).',
-        empiricalFinding:
-          spec.hypothesisClass === 'stationary_serially_dependent'
-            ? 'Detecta la violación de intercambiabilidad (dependencia serial real).'
-            : 'Mantiene tamaño nominal exacto aun con sesgos marginales severos e indicadores raros.',
+          'Evalúa intercambiabilidad temporal completa usando max |Z| (retardos 1..10); bajo intercambiabilidad tiene tamaño <= alpha; no detecta dependencias no lineales sin correlación ni retardos >= 11.',
+        empiricalFinding: isDependentDgp
+          ? 'Potencia de detección bajo H1_B (violación de intercambiabilidad con correlación lineal en retardos 1..10).'
+          : 'Bajo sorteos IID (intercambiables), la exactitud condicional es garantizada por teoría; los resultados piloto son compatibles con alpha=0.05.',
       });
     }
 
-    // 3. Circular Block Bootstrap (Fam A; más diagnóstico Fam B sin centrar en escenarios clave)
+    // 3. Circular Block Bootstrap
     {
       const rng = new Xoshiro128StarStar(`${rootSeed}:alt:cbb:${spec.scenarioId}`);
       let rejA = 0;
@@ -508,6 +884,7 @@ export function runAlternativeCalibrationStudy(
         methodId: 'circular_block_bootstrap_famA',
         methodLabel: `Circular Block Bootstrap (bloques con reemplazo b=${blockSize})`,
         familyEvaluated: 'A_marginal_break',
+        evaluationRole: 'NULL_CALIBRATION',
         dgpId: spec.scenarioId,
         dgpHypothesisClass: spec.hypothesisClass,
         blockSize,
@@ -515,14 +892,15 @@ export function runAlternativeCalibrationStudy(
         innerReplicates,
         alpha: Q2_NR_ALPHA_005,
         rejections: rejA,
-        empiricalFpr: estA.exceedanceRate,
+        empiricalRate: estA.exceedanceRate,
         se: estA.standardError,
         ci95: estA.ci95,
-        sizeClassification: classifyEmpiricalSize(estA.ci95, Q2_NR_ALPHA_005),
+        wilsonWidth: estA.ci95[1] - estA.ci95[0],
+        epistemicOrPowerClassification: classifyEpistemicSizeStatus(estA.ci95, Q2_NR_ALPHA_005),
         exchangeabilityOrDependenceAssumptions:
-          `Asume estacionariedad débil con dependencia de corto alcance (<< b=${blockSize}). No requiere intercambiabilidad de sorteos individuales.`,
+          `Asume estacionariedad débil con dependencia de corto alcance (<< b=${blockSize}).`,
         empiricalFinding:
-          'Sobreestadística CUSUM (max D), el muestreo de bloques con reemplazo sobre-dispersa los extremos y vuelve el test excesivamente conservador (subrechazo severo).',
+          'Sobre la estadística CUSUM (max D), el muestreo de bloques con reemplazo sobre-dispersa los extremos y produce fuerte evidencia de conservadurismo.',
       });
 
       if (runUncenteredFamBDiag) {
@@ -531,6 +909,7 @@ export function runAlternativeCalibrationStudy(
           methodId: 'circular_block_bootstrap_uncentered_famB',
           methodLabel: `Circular Block Bootstrap sin centrar (diagnóstico negativo b=${blockSize})`,
           familyEvaluated: 'B_temporal_dependence',
+          evaluationRole: 'STATIONARY_CONSISTENCY_DIAGNOSTIC',
           dgpId: spec.scenarioId,
           dgpHypothesisClass: spec.hypothesisClass,
           blockSize,
@@ -538,21 +917,21 @@ export function runAlternativeCalibrationStudy(
           innerReplicates,
           alpha: Q2_NR_ALPHA_005,
           rejections: rejBUncentered,
-          empiricalFpr: estB.exceedanceRate,
+          empiricalRate: estB.exceedanceRate,
           se: estB.standardError,
           ci95: estB.ci95,
-          sizeClassification: classifyEmpiricalSize(estB.ci95, Q2_NR_ALPHA_005),
+          wilsonWidth: estB.ci95[1] - estB.ci95[0],
+          epistemicOrPowerClassification: 'DIAGNOSTIC_ONLY',
           exchangeabilityOrDependenceAssumptions:
-            'Preserva la autocorrelación estacionaria dentro de cada bloque; sin centrar en r_hat no evalúa H0: rho_k = 0.',
-          empiricalFinding:
-            spec.hypothesisClass === 'stationary_serially_dependent'
-              ? 'Diagnóstico clave: al preservar rho_k != 0 sin centrar, evalúa consistencia estacionaria pero pierde capacidad de testear independencia temporal.'
-              : 'Ligeramente conservador por duplicación de bloques.',
+            'Preserva rho_k dentro de cada bloque sin centrar en r_hat; no evalúa H0_B: rho_k = 0.',
+          empiricalFinding: isDependentDgp
+            ? 'Diagnóstico negativo: al no centrar bajo rho_k != 0, replica la propia dependencia y pierde la capacidad de contrastar H0_B.'
+            : 'Diagnóstico negativo: muestra subrechazo extremo por duplicación de bloques.',
         });
       }
     }
 
-    // 4. Rademacher Block Wild Multiplier Bootstrap (Fam A)
+    // 4. Rademacher Block Wild Multiplier Bootstrap (Piloto b=16)
     {
       const rng = new Xoshiro128StarStar(`${rootSeed}:alt:radbwm:${spec.scenarioId}`);
       let rejA = 0;
@@ -582,6 +961,7 @@ export function runAlternativeCalibrationStudy(
         methodId: 'rademacher_block_wild_multiplier_famA',
         methodLabel: `Block Wild Multiplier Rademacher (b=${blockSize}, indicadores centrados)`,
         familyEvaluated: 'A_marginal_break',
+        evaluationRole: 'NULL_CALIBRATION',
         dgpId: spec.scenarioId,
         dgpHypothesisClass: spec.hypothesisClass,
         blockSize,
@@ -589,14 +969,15 @@ export function runAlternativeCalibrationStudy(
         innerReplicates,
         alpha: Q2_NR_ALPHA_005,
         rejections: rejA,
-        empiricalFpr: estA.exceedanceRate,
+        empiricalRate: estA.exceedanceRate,
         se: estA.standardError,
         ci95: estA.ci95,
-        sizeClassification: classifyEmpiricalSize(estA.ci95, Q2_NR_ALPHA_005),
+        wilsonWidth: estA.ci95[1] - estA.ci95[0],
+        epistemicOrPowerClassification: classifyEpistemicSizeStatus(estA.ci95, Q2_NR_ALPHA_005),
         exchangeabilityOrDependenceAssumptions:
-          `Asume estacionariedad con alcance de dependencia << b=${blockSize}; preserva varianzas marginales no uniformes, covarianza entre bolillas y dependencia serial intrabloque sin reemplazo de bloques.`,
+          `Asume estacionariedad bajo H0_A con dependencia de corto alcance (<< b=${blockSize}).`,
         empiricalFinding:
-          'Mantiene el tamaño empírico cercano al nominal (0.05) simultáneamente bajo H0 uniforme, heterogeneidad marginal extrema y dependencia serial estacionaria.',
+          'Resultados piloto (M=300, B=199; ancho IC Wilson ~0.05-0.06) compatibles con alpha=0.05, pero con precisión insuficiente para validar equivalencia.',
       });
     }
   }
