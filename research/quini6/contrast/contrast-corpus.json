@@ -6393,6 +6393,7 @@
           "CARRIVALE, GABRIELA (Escribana C/ Reg. Esp.)",
           "ORECCHIA, MARÍA JOSÉ (Autoridad de Sorteo)"
         ],
+        "binaryArtifactPath": null,
         "originalPdfBinarySha256": null,
         "binarySha256Status": "unavailable_in_sandbox_egress_blocked",
         "evidenceArtifactPath": "research/quini6/evidence/draw-3399-official-extract.txt",
@@ -6436,8 +6437,8 @@
           "note": "Coincide con el Extracto Oficial PDF en las 4 modalidades base y Premio Extra."
         }
       ],
-      "resolutionRationale": "El texto íntegro de la pág. 1/1 del Extracto Oficial firmado (Extracto_Sorteo_Q6_3399.pdf, idéntico en origen vivo y en la captura Wayback 20261020103229id_) registra Revancha 03-07-22-24-25-42 y el multiconjunto de 18 bolillas de Premio Extra (Tradicional+La Segunda+Revancha) exige matemáticamente el 42 y descarta el 33 (que apareció únicamente en Siempre Sale). El CSV histórico coincide exactamente con el Extracto Oficial; la gacetilla WP del 13/08/2026 contiene una errata editorial documentada y preservada.",
-      "openLimitation": "Debido al bloqueo de egress HTTP directo del sandbox, no fue posible descargar los bytes binarios originales de Extracto_Sorteo_Q6_3399.pdf para calcular originalPdfBinarySha256 ni verificar firma digital PKCS#7; por ello el conflicto queda en estado resolved_in_content_pending_binary_pdf_sha256 y no se declara cerrado criptográficamente."
+      "resolutionRationale": "El texto íntegro de la pág. 1/1 del Extracto Oficial firmado (Extracto_Sorteo_Q6_3399.pdf, idéntico en origen vivo y en la captura Wayback 20261020103229id_) registra Revancha 03-07-22-24-25-42 dentro de la sección REVANCHA y el multiconjunto de 18 bolillas de Premio Extra (Tradicional+La Segunda+Revancha) exige matemáticamente el 42 y descarta el 33 (que apareció únicamente en Siempre Sale). El CSV histórico coincide exactamente con el Extracto Oficial; la gacetilla WP del 13/08/2026 contiene una errata editorial documentada y preservada en su sección REVANCHA.",
+      "openLimitation": "Debido al bloqueo de egress HTTP directo del sandbox, los bytes binarios originales de Extracto_Sorteo_Q6_3399.pdf no están disponibles localmente (binaryArtifactPath = null, originalPdfBinarySha256 = null) y en Q0 no se ejecuta validación de firma digital PKCS#7; por ello el conflicto permanece en resolved_in_content_pending_binary_pdf_sha256."
     }
   ]
 }

@@ -313,6 +313,17 @@ export function validateContrastCorpus(corpus: ContrastCorpus): ContrastCorpusVa
               field: 'pdfMetadata.originalPdfBinarySha256',
               message: `Registro ${idx} (#${String(drawId)}): SHA-256 binario de PDF inválido.`,
             });
+          } else if (
+            typeof r.pdfMetadata.binaryArtifactPath !== 'string' ||
+            !r.pdfMetadata.binaryArtifactPath.trim()
+          ) {
+            errors.push({
+              code: 'unbacked_binary_sha256_declaration',
+              recordIndex: idx,
+              drawId,
+              field: 'pdfMetadata.binaryArtifactPath',
+              message: `Registro ${idx} (#${String(drawId)}): declara originalPdfBinarySha256 sin binaryArtifactPath preservado.`,
+            });
           } else {
             pdfRecordsWithBinarySha256 += 1;
           }
@@ -537,6 +548,35 @@ export function validateContrastCorpus(corpus: ContrastCorpus): ContrastCorpusVa
     }
   }
 
+  if (Array.isArray(corpus.documentaryConflicts)) {
+    for (let cIdx = 0; cIdx < corpus.documentaryConflicts.length; cIdx += 1) {
+      const conflict = corpus.documentaryConflicts[cIdx];
+      const auth = conflict?.authoritativeSource;
+      if (auth && auth.originalPdfBinarySha256 !== null) {
+        if (!isHexSha256(auth.originalPdfBinarySha256)) {
+          errors.push({
+            code: 'missing_pdf_metadata',
+            recordIndex: cIdx,
+            drawId: conflict.drawId,
+            field: 'documentaryConflicts.authoritativeSource.originalPdfBinarySha256',
+            message: `Conflicto documental ${conflict.conflictId}: SHA-256 binario de PDF inválido.`,
+          });
+        } else if (
+          typeof auth.binaryArtifactPath !== 'string' ||
+          !auth.binaryArtifactPath.trim()
+        ) {
+          errors.push({
+            code: 'unbacked_binary_sha256_declaration',
+            recordIndex: cIdx,
+            drawId: conflict.drawId,
+            field: 'documentaryConflicts.authoritativeSource.binaryArtifactPath',
+            message: `Conflicto documental ${conflict.conflictId}: declara originalPdfBinarySha256 sin binaryArtifactPath preservado.`,
+          });
+        }
+      }
+    }
+  }
+
   return {
     valid: errors.length === 0,
     recordsValidated: records.length,
@@ -555,19 +595,292 @@ export function validateContrastCorpus(corpus: ContrastCorpus): ContrastCorpusVa
   };
 }
 
-function extractIntegerTokens(text: string): number[] {
-  const matches = text.match(/\b\d{1,2}\b/g) ?? [];
-  return matches.map((t) => Number(t)).filter((n) => Number.isInteger(n));
+type DocumentSectionKind = CanonicalModality | 'premio_extra' | 'next_draw_summary';
+
+interface DetectedSectionHeading {
+  kind: DocumentSectionKind;
+  lineIndex: number;
+  rawLine: string;
 }
 
-function verifyTextContainsBallSequence(text: string, expectedSorted: number[]): boolean {
-  const tokens = extractIntegerTokens(text);
-  const expectedSet = new Set(expectedSorted);
-  const found = new Set<number>();
-  for (const tok of tokens) {
-    if (expectedSet.has(tok)) found.add(tok);
+export interface SectionModalityVerificationResult {
+  ok: boolean;
+  extractedNumbers: number[];
+  sectionText: string | null;
+  reason?: string;
+}
+
+export interface VerifySectionModalityOptions {
+  requireClosingBoundary?: boolean;
+}
+
+function isFootnoteLine(line: string): boolean {
+  const clean = line.trim().replace(/^\|/, '').replace(/\*\*/g, '').trim();
+  return /^\*?El pozo se acumula\b/i.test(clean);
+}
+
+function isPrizeTableClosingLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('|') && trimmed.endsWith('|')) return true;
+  if (isFootnoteLine(trimmed)) return true;
+  const clean = trimmed.replace(/\*\*/g, '').replace(/\*+$/, '').trim();
+  return (
+    /^PREMIO\s+POR\s+APUESTA\s*\$$/i.test(clean) ||
+    /^VACANTE$/i.test(clean) ||
+    /^APUESTAS\s+GANADORAS(?:\s+\d+)?$/i.test(clean)
+  );
+}
+
+function detectSectionHeading(
+  line: string,
+  nextNonEmptyLine: string | null,
+  seenSiempreSale: boolean,
+): DocumentSectionKind | null {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith('|') || trimmed.startsWith('*')) {
+    return null;
   }
-  return found.size === expectedSorted.length;
+
+  const clean = trimmed.replace(/^#{1,6}\s*/, '').replace(/\*\*/g, '').trim();
+  if (!clean) return null;
+
+  // Reject prize-estimate summary lines like "Revancha: $3.950.000.000" or "Tradicional Primer Sorteo $7.800.000.000"
+  if (/:\s*\$|\$\s*\d/.test(clean) && !/PR[ÓO]XIMO\s+POZO\s+ESTIMADO/i.test(clean)) {
+    return null;
+  }
+
+  if (
+    /^(?:TRADICIONAL\s+PRIMER\s+SORTEO|TRADICIONAL(?:\s+EL\s+PRIMERO)?|PRIMER\s+SORTEO)(?:\b|$)/i.test(
+      clean,
+    )
+  ) {
+    return 'tradicional';
+  }
+  if (
+    /^(?:TRADICIONAL\s+LA\s+SEGUNDA(?:\s+DEL\s+QUINI)?|LA\s+SEGUNDA(?:\s+DEL\s+QUINI)?|SEGUNDA\s+VUELTA)(?:\b|$)/i.test(
+      clean,
+    )
+  ) {
+    return 'la_segunda';
+  }
+  if (/^(?:LA\s+)?REVANCHA(?:\b|$)/i.test(clean)) {
+    return 'revancha';
+  }
+  if (/^(?:EL\s+QUINI\s+QUE\s+)?SIEMPRE\s+SALE(?:\b|$)/i.test(clean)) {
+    return 'siempre_sale';
+  }
+  if (/^(?:PREMIO\s+EXTRA|POZO\s+EXTRA)(?:\b|$)/i.test(clean)) {
+    return 'premio_extra';
+  }
+  if (
+    seenSiempreSale &&
+    /^POZO\s*\$$/i.test(clean) &&
+    nextNonEmptyLine &&
+    /^\$?200\.000\.000\b/.test(nextNonEmptyLine.replace(/\*\*/g, '').trim())
+  ) {
+    return 'premio_extra';
+  }
+  if (
+    /^(?:PR[ÓO]XIMO\s+POZO\s+ESTIMADO|Cheque[áa]\s+los\s+pr[óo]ximos\s+pozos|Valor\s+de\s+la\s+apuesta|Fecha\s+de\s+caducidad|PR[ÓO]XIMO\s+SORTEO:|\$[\d.,]+\s+PR[ÓO]XIMO\s+POZO\s+ESTIMADO)/i.test(
+      clean,
+    )
+  ) {
+    return 'next_draw_summary';
+  }
+  return null;
+}
+
+function extractBallTokensFromSectionLines(sectionLines: string[]): number[] {
+  const tokens: number[] = [];
+  for (const rawLine of sectionLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (isFootnoteLine(trimmed)) continue;
+    if (/^\|(?:\s*:?-+:?\s*\|)+\s*$/.test(trimmed)) continue;
+    if (
+      trimmed.startsWith('|') &&
+      /(?:1°|2°|3°|Est[íi]mulo|POZO\s*\$|APUESTAS|PREMIO\s+POR|ACIERTOS|VACANTE|reglamento)/i.test(
+        trimmed,
+      )
+    ) {
+      continue;
+    }
+
+    const plainForHeaderCheck = trimmed.replace(/\*\*/g, '').trim();
+    if (/^(?:APUESTAS\s+GANADORAS|ACIERTOS)(?:\s+\d+)*$/i.test(plainForHeaderCheck)) {
+      continue;
+    }
+
+    const cleaned = trimmed
+      .replace(/^#{1,6}\s*/, ' ')
+      .replace(/\*\*|__/g, ' ')
+      .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
+      .replace(/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g, ' ')
+      .replace(/\b\d{1,2}:\d{2}\b/g, ' ')
+      .replace(/\b\d+\s*[°º](?!\w)/g, ' ')
+      .replace(/\bQuini\s+6\b/gi, ' ')
+      .replace(/\bart[íi]culo\s+\d+(?:\s*[°º])?(?!\w)/gi, ' ')
+      .replace(/\b\d+\s+(?:aciertos?|n[úu]meros?|ganadores?)\b/gi, ' ')
+      .replace(/\$\s*[\d.,]+/g, ' ')
+      .replace(/\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b/g, ' ')
+      .replace(/\b\d+,\d+\b/g, ' ');
+
+    const matches = cleaned.match(/\b\d+\b/g) ?? [];
+    for (const tok of matches) {
+      tokens.push(Number(tok));
+    }
+  }
+  return tokens;
+}
+
+export function verifySectionModalityBalls(
+  text: string,
+  modality: CanonicalModality,
+  expectedNumbers: number[],
+  options?: VerifySectionModalityOptions,
+): SectionModalityVerificationResult {
+  const lines = text.split(/\r?\n/);
+  const headings: DetectedSectionHeading[] = [];
+  let seenSiempreSale = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    let nextNonEmptyLine: string | null = null;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (lines[j].trim()) {
+        nextNonEmptyLine = lines[j];
+        break;
+      }
+    }
+    const kind = detectSectionHeading(lines[i], nextNonEmptyLine, seenSiempreSale);
+    if (kind) {
+      if (kind === 'siempre_sale') seenSiempreSale = true;
+      headings.push({ kind, lineIndex: i, rawLine: lines[i] });
+    }
+  }
+
+  const targetMatches = headings.filter((h) => h.kind === modality);
+  if (targetMatches.length === 0) {
+    return {
+      ok: false,
+      extractedNumbers: [],
+      sectionText: null,
+      reason: `missing_section_boundary: encabezado de modalidad '${modality}' no encontrado.`,
+    };
+  }
+  if (targetMatches.length > 1) {
+    return {
+      ok: false,
+      extractedNumbers: [],
+      sectionText: null,
+      reason: `ambiguous_section_boundary: múltiples encabezados para '${modality}' (líneas ${targetMatches.map((m) => m.lineIndex + 1).join(', ')}).`,
+    };
+  }
+
+  const targetHeading = targetMatches[0];
+  const targetIdx = targetHeading.lineIndex;
+  const targetPosInHeadings = headings.findIndex((h) => h.lineIndex === targetIdx);
+  const prevHeading = targetPosInHeadings > 0 ? headings[targetPosInHeadings - 1] : null;
+  const nextHeading =
+    targetPosInHeadings < headings.length - 1 ? headings[targetPosInHeadings + 1] : null;
+
+  // Determine start line, admitting PDF stream-reordered lead-in balls only strictly after the previous modality's prize table closed.
+  let sectionStart = targetIdx;
+  if (prevHeading !== null) {
+    let lastClosingMarker = -1;
+    let lastFootnote = -1;
+    for (let i = prevHeading.lineIndex + 1; i < targetIdx; i += 1) {
+      if (isFootnoteLine(lines[i])) lastFootnote = i;
+      if (isPrizeTableClosingLine(lines[i])) lastClosingMarker = i;
+    }
+    const anchor = lastFootnote !== -1 ? lastFootnote : lastClosingMarker;
+    if (anchor !== -1) {
+      const hasCurrencyBetweenAnchorAndHeading = lines
+        .slice(anchor + 1, targetIdx)
+        .some((l) => /\$\s*\d|\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b/.test(l));
+      if (!hasCurrencyBetweenAnchorAndHeading) {
+        sectionStart = anchor + 1;
+      }
+    }
+  } else if (modality === 'tradicional') {
+    for (let i = targetIdx - 1; i >= 0; i -= 1) {
+      if (/^SORTEO\s+REALIZADO\s+EL\b/i.test(lines[i].replace(/\*\*/g, '').trim())) {
+        sectionStart = i + 1;
+        break;
+      }
+    }
+  }
+
+  // Determine end line, stopping at footnote or end of current section's prize table so the next modality's pre-heading balls never leak in.
+  const limit = nextHeading ? nextHeading.lineIndex : lines.length;
+  let sectionEnd = limit;
+  let hasClosingMarker = false;
+
+  for (let i = targetIdx + 1; i < limit; i += 1) {
+    if (isFootnoteLine(lines[i])) {
+      sectionEnd = i + 1;
+      hasClosingMarker = true;
+      break;
+    }
+  }
+
+  if (!hasClosingMarker) {
+    let lastPrizeOrCurrencyLine = -1;
+    for (let i = targetIdx + 1; i < limit; i += 1) {
+      const trimmed = lines[i].trim();
+      if (
+        isPrizeTableClosingLine(trimmed) ||
+        /\$\s*\d|\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b/.test(trimmed)
+      ) {
+        lastPrizeOrCurrencyLine = i;
+      }
+    }
+    if (lastPrizeOrCurrencyLine !== -1) {
+      sectionEnd = lastPrizeOrCurrencyLine + 1;
+      hasClosingMarker = true;
+    }
+  }
+
+  const requireClosing = options?.requireClosingBoundary ?? true;
+  const hasExplicitClosingBoundary = nextHeading !== null || hasClosingMarker;
+  const sectionText = lines.slice(sectionStart, sectionEnd).join('\n');
+
+  if (requireClosing && !hasExplicitClosingBoundary) {
+    return {
+      ok: false,
+      extractedNumbers: [],
+      sectionText,
+      reason: `missing_closing_section_boundary: la sección '${modality}' carece de delimitador de cierre explícito.`,
+    };
+  }
+
+  const extractedNumbers = extractBallTokensFromSectionLines(lines.slice(sectionStart, sectionEnd));
+  const sortedExpected = [...expectedNumbers].sort((a, b) => a - b);
+
+  if (extractedNumbers.length !== sortedExpected.length) {
+    return {
+      ok: false,
+      extractedNumbers,
+      sectionText,
+      reason: `section_ball_count_mismatch: se esperaban ${sortedExpected.length} bolillas en la sección '${modality}', pero se observaron ${extractedNumbers.length} ([${extractedNumbers.join(', ')}]).`,
+    };
+  }
+
+  const sortedExtracted = [...extractedNumbers].sort((a, b) => a - b);
+  if (!arraysEqual(sortedExtracted, sortedExpected)) {
+    return {
+      ok: false,
+      extractedNumbers: sortedExtracted,
+      sectionText,
+      reason: `section_balls_mismatch: la sección '${modality}' contiene [${sortedExtracted.join(', ')}] en lugar de [${sortedExpected.join(', ')}].`,
+    };
+  }
+
+  return {
+    ok: true,
+    extractedNumbers: sortedExtracted,
+    sectionText,
+  };
 }
 
 export interface VerifyDocumentaryConflictsOptions {
@@ -599,6 +912,7 @@ export async function verifyDocumentaryConflicts(
 
   for (const conflict of conflicts) {
     const verificationErrors: string[] = [];
+    const verificationWarnings: string[] = [];
     const actualDraw = drawsById.get(conflict.drawId);
 
     if (!actualDraw) {
@@ -653,6 +967,8 @@ export async function verifyDocumentaryConflicts(
     }
 
     let authoritativeTextVerified = false;
+    let authoritativeSectionVerified = false;
+    let authoritativeSectionNumbersObserved: number[] = [];
     let authoritativeTextSha256Observed: string | null = null;
     try {
       const authBuf = await readArtifact(conflict.authoritativeSource.evidenceArtifactPath);
@@ -663,19 +979,30 @@ export async function verifyDocumentaryConflicts(
         verificationErrors.push(
           `SHA-256 de ${conflict.authoritativeSource.evidenceArtifactPath} (${authoritativeTextSha256Observed}) no coincide con el esperado (${conflict.authoritativeSource.extractedTextSha256}).`,
         );
-      } else if (
-        !authText.includes(String(conflict.drawId)) ||
-        !verifyTextContainsBallSequence(authText, sortedAuth) ||
-        !conflict.authoritativeSource.signatories.some((sig) => {
+      } else {
+        const hasDrawId = authText.includes(String(conflict.drawId));
+        const hasSignatory = conflict.authoritativeSource.signatories.some((sig) => {
           const surname = sig.split(',')[0]?.trim() ?? '';
           return surname.length > 0 && authText.includes(surname);
-        })
-      ) {
-        verificationErrors.push(
-          `El contenido de ${conflict.authoritativeSource.evidenceArtifactPath} no contiene el concurso, bolillas o actuario esperados.`,
-        );
-      } else {
-        authoritativeTextVerified = true;
+        });
+        if (!hasDrawId || !hasSignatory) {
+          verificationErrors.push(
+            `El contenido de ${conflict.authoritativeSource.evidenceArtifactPath} no contiene el concurso o actuario esperados.`,
+          );
+        }
+
+        const sectionCheck = verifySectionModalityBalls(authText, conflict.modality, sortedAuth, {
+          requireClosingBoundary: true,
+        });
+        authoritativeSectionNumbersObserved = sectionCheck.extractedNumbers;
+        authoritativeSectionVerified = sectionCheck.ok;
+        if (!sectionCheck.ok) {
+          verificationErrors.push(
+            `Verificación por sección en extracto oficial fallida: ${sectionCheck.reason ?? 'sección inválida'}`,
+          );
+        } else if (hasDrawId && hasSignatory) {
+          authoritativeTextVerified = true;
+        }
       }
     } catch (err) {
       verificationErrors.push(
@@ -684,6 +1011,8 @@ export async function verifyDocumentaryConflicts(
     }
 
     let contradictoryNoticeVerified = false;
+    let contradictorySectionVerified = false;
+    let contradictorySectionNumbersObserved: number[] = [];
     let contradictoryNoticeSha256Observed: string | null = null;
     try {
       const contraBuf = await readArtifact(conflict.contradictorySource.evidenceArtifactPath);
@@ -695,12 +1024,22 @@ export async function verifyDocumentaryConflicts(
         verificationErrors.push(
           `SHA-256 de ${conflict.contradictorySource.evidenceArtifactPath} (${contradictoryNoticeSha256Observed}) no coincide con el esperado (${conflict.contradictorySource.extractedTextSha256}).`,
         );
-      } else if (!verifyTextContainsBallSequence(contraText, sortedContra)) {
-        verificationErrors.push(
-          `El texto preservado de la gacetilla contradictoria no contiene la secuencia esperada [${sortedContra.join(', ')}].`,
-        );
       } else {
-        contradictoryNoticeVerified = true;
+        const contraSectionCheck = verifySectionModalityBalls(
+          contraText,
+          conflict.modality,
+          sortedContra,
+          { requireClosingBoundary: true },
+        );
+        contradictorySectionNumbersObserved = contraSectionCheck.extractedNumbers;
+        contradictorySectionVerified = contraSectionCheck.ok;
+        if (!contraSectionCheck.ok) {
+          verificationErrors.push(
+            `Verificación por sección en gacetilla contradictoria fallida: ${contraSectionCheck.reason ?? 'sección inválida'}`,
+          );
+        } else {
+          contradictoryNoticeVerified = true;
+        }
       }
     } catch (err) {
       verificationErrors.push(
@@ -708,22 +1047,73 @@ export async function verifyDocumentaryConflicts(
       );
     }
 
+    // Binary PDF verification: only verify when actual non-empty binary bytes exist on disk and match the declared SHA-256.
+    // A declared non-null SHA-256 without readable binary bytes NEVER grants high confidence, and SHA-256 alone never implies PKCS#7 signature validation.
+    let binaryArtifactAvailable = false;
+    let binaryHashVerified = false;
+    let binarySha256Observed: string | null = null;
+    const declaredBinarySha = conflict.authoritativeSource.originalPdfBinarySha256;
+    const binaryPath = conflict.authoritativeSource.binaryArtifactPath ?? null;
+
+    if (typeof binaryPath === 'string' && binaryPath.trim().length > 0) {
+      try {
+        const binBuf = await readArtifact(binaryPath);
+        if (binBuf.byteLength === 0) {
+          verificationWarnings.push(
+            `El artefacto binario PDF '${binaryPath}' está vacío (0 bytes); no se puede verificar su SHA-256.`,
+          );
+        } else {
+          binaryArtifactAvailable = true;
+          binarySha256Observed = createHash('sha256').update(binBuf).digest('hex');
+          if (declaredBinarySha === null) {
+            verificationWarnings.push(
+              `Artefacto binario '${binaryPath}' leído (${binarySha256Observed}), pero originalPdfBinarySha256 es null.`,
+            );
+          } else if (!isHexSha256(declaredBinarySha)) {
+            verificationErrors.push(
+              `originalPdfBinarySha256 declarado ('${String(declaredBinarySha)}') no tiene formato SHA-256 válido.`,
+            );
+          } else if (binarySha256Observed !== declaredBinarySha) {
+            verificationErrors.push(
+              `SHA-256 del binario PDF '${binaryPath}' (${binarySha256Observed}) no coincide con originalPdfBinarySha256 declarado (${declaredBinarySha}).`,
+            );
+          } else {
+            binaryHashVerified = true;
+          }
+        }
+      } catch (err) {
+        verificationWarnings.push(
+          `No se pudo leer el binario PDF '${binaryPath}' (${err instanceof Error ? err.message : String(err)}); no se concede verificación de hash binario.`,
+        );
+      }
+    } else if (declaredBinarySha !== null) {
+      verificationWarnings.push(
+        `originalPdfBinarySha256 no nulo ('${String(declaredBinarySha)}') ignorado porque no existe artefacto binario PDF preservado para verificar sus bytes.`,
+      );
+    }
+
+    const signatureVerified = false;
+    const signatureVerificationStatus: DocumentaryConflictVerificationResult['signatureVerificationStatus'] =
+      'not_implemented_in_q0';
+
     let verifiedStatus = conflict.status;
     let certaintyLevel = conflict.certaintyLevel;
     if (
       verificationErrors.length > 0 ||
       !authoritativeTextVerified ||
+      !authoritativeSectionVerified ||
       !premioExtraSupportsAuthoritativeExtract ||
-      !contradictoryNoticeVerified
+      !contradictoryNoticeVerified ||
+      !contradictorySectionVerified
     ) {
       verifiedStatus = 'unresolved';
       certaintyLevel = 'low_unresolved';
-    } else if (conflict.authoritativeSource.originalPdfBinarySha256 === null) {
+    } else if (binaryArtifactAvailable && binaryHashVerified) {
+      verifiedStatus = 'resolved_with_verified_binary_sha256_signature_unverified';
+      certaintyLevel = 'high_binary_hash_verified_signature_unverified';
+    } else {
       verifiedStatus = 'resolved_in_content_pending_binary_pdf_sha256';
       certaintyLevel = 'medium_high_textual_extract_and_multiset_verified_binary_unhashed';
-    } else {
-      verifiedStatus = 'resolved_with_binary_hash';
-      certaintyLevel = 'high_cryptographically_verified';
     }
 
     results.push({
@@ -739,18 +1129,28 @@ export async function verifyDocumentaryConflicts(
       contradictoryNoticeNumbers: [...conflict.contradictoryNoticeNumbers].sort((a, b) => a - b),
       premioExtraSupportsAuthoritativeExtract,
       authoritativeTextVerified,
+      authoritativeSectionVerified,
+      authoritativeSectionNumbersObserved,
       authoritativeTextSha256Observed,
       authoritativeTextSha256Expected: conflict.authoritativeSource.extractedTextSha256,
       contradictoryNoticeVerified,
+      contradictorySectionVerified,
+      contradictorySectionNumbersObserved,
       contradictoryNoticeSha256Observed,
       contradictoryNoticeSha256Expected: conflict.contradictorySource.extractedTextSha256,
+      binaryArtifactAvailable,
+      binaryHashVerified,
+      binarySha256Observed,
       originalPdfBinarySha256: conflict.authoritativeSource.originalPdfBinarySha256,
+      signatureVerified,
+      signatureVerificationStatus,
       pageNumber: conflict.authoritativeSource.pageNumber,
       fileName: conflict.authoritativeSource.fileName,
       originalUrl: conflict.authoritativeSource.originalUrl,
       archiveCaptureUrl: conflict.authoritativeSource.archiveCaptureUrl ?? null,
       contradictoryUrl: conflict.contradictorySource.url,
       verificationErrors,
+      verificationWarnings,
       openLimitation: conflict.openLimitation,
       resolutionRationale: conflict.resolutionRationale,
     });

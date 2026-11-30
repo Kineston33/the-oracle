@@ -258,6 +258,7 @@ export interface PdfEvidenceMetadata {
   archiveTimestamp?: string | null;
   archiveCaptureUrl?: string | null;
   signatories: string[];
+  binaryArtifactPath?: string | null;
   originalPdfBinarySha256: string | null;
   binarySha256Status: 'unavailable_in_sandbox_egress_blocked';
   extractedTextSha256: string | null;
@@ -287,11 +288,11 @@ export interface ContrastRecord {
 
 export type DocumentaryConflictStatus =
   | 'resolved_in_content_pending_binary_pdf_sha256'
-  | 'resolved_with_binary_hash'
+  | 'resolved_with_verified_binary_sha256_signature_unverified'
   | 'unresolved';
 
 export type DocumentaryCertaintyLevel =
-  | 'high_cryptographically_verified'
+  | 'high_binary_hash_verified_signature_unverified'
   | 'medium_high_textual_extract_and_multiset_verified_binary_unhashed'
   | 'low_unresolved';
 
@@ -318,6 +319,7 @@ export interface DocumentaryConflictSpec {
     consultedAt: string;
     extractionMethod: string;
     signatories: string[];
+    binaryArtifactPath?: string | null;
     originalPdfBinarySha256: string | null;
     binarySha256Status: 'unavailable_in_sandbox_egress_blocked';
     evidenceArtifactPath: string;
@@ -353,18 +355,28 @@ export interface DocumentaryConflictVerificationResult {
   contradictoryNoticeNumbers: number[];
   premioExtraSupportsAuthoritativeExtract: boolean;
   authoritativeTextVerified: boolean;
+  authoritativeSectionVerified: boolean;
+  authoritativeSectionNumbersObserved: number[];
   authoritativeTextSha256Observed: string | null;
   authoritativeTextSha256Expected: string;
   contradictoryNoticeVerified: boolean;
+  contradictorySectionVerified: boolean;
+  contradictorySectionNumbersObserved: number[];
   contradictoryNoticeSha256Observed: string | null;
   contradictoryNoticeSha256Expected: string;
+  binaryArtifactAvailable: boolean;
+  binaryHashVerified: boolean;
+  binarySha256Observed: string | null;
   originalPdfBinarySha256: string | null;
+  signatureVerified: boolean;
+  signatureVerificationStatus: 'not_implemented_in_q0';
   pageNumber: number;
   fileName: string;
   originalUrl: string;
   archiveCaptureUrl: string | null;
   contradictoryUrl: string;
   verificationErrors: string[];
+  verificationWarnings: string[];
   openLimitation: string;
   resolutionRationale: string;
 }
@@ -384,6 +396,7 @@ export type ContrastValidationErrorCode =
   | 'missing_provenance_field'
   | 'missing_archive_metadata'
   | 'missing_pdf_metadata'
+  | 'unbacked_binary_sha256_declaration'
   | 'empty_modalities'
   | 'unknown_modality'
   | 'invalid_modality_ball_count'

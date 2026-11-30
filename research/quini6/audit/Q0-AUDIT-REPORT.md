@@ -2,7 +2,7 @@
 
 **Veredicto Q0:** `APTO CON OBSERVACIONES METODOLÓGICAS DOCUMENTADAS`  
 **Estado de integridad estructural y comparación local:** `ÍNTEGRO (0 errores fatales CSV, 0 errores de corpus, 0 corpus-vs-dataset mismatches)`  
-**Fecha de generación:** `2026-11-30T17:41:45.481Z`  
+**Fecha de generación:** `2026-11-30T18:00:07.690Z`  
 **Esquema:** `quini6-q0-v1.1.0`  
 **Fuente base:** `research/quini6/raw/quini6.csv` (licencia `CC BY 4.0`)  
 **SHA-256 CSV bruto:** `d8fd4dd5cbb5a12f0f541f21f1e4a6a51d2a38e3d172bf28084ac0ed122034be` (416,888 bytes, 6,733 líneas)
@@ -125,7 +125,7 @@ Nota metodológica: la paridad contra `observatoriodesorteos.com.ar` confirma qu
 
 ## 5. Validación del Corpus Estático y Comparación Local
 
-- **Modo de ejecución:** comparación determinista **offline** entre `research/quini6/raw/quini6.csv` y `research/quini6/contrast/contrast-corpus.json` (`SHA-256 corpus: 1f0adf2cc57977f3c4a54f57a0203d213822cd83bb1bacb5e5a3e9479068b95e`). Durante la ejecución del comando no se descargan páginas web externas (`liveExternalHttpFetchesDuringRun = 0`).
+- **Modo de ejecución:** comparación determinista **offline** entre `research/quini6/raw/quini6.csv` y `research/quini6/contrast/contrast-corpus.json` (`SHA-256 corpus: 0256af5077f479f00b44e2f890ea3d68c49c3b58a85b2651e25259429d603db9`). Durante la ejecución del comando no se descargan páginas web externas (`liveExternalHttpFetchesDuringRun = 0`).
 - **Validación estructural del corpus de contraste:** **PASS (0 errores)** sobre 91 registros (tiers reconocidos, URLs no vacías, fechas ISO válidas, mínimo 1 modalidad canónica, 6 bolillas únicas en `[0, 45]`, multiconjunto Premio Extra = 18 bolillas con multiplicidad máx. 3, coherencia intra-corpus por concurso/fecha y cero registros de evidencia duplicados).
 - **Alcance muestral:** **91 registros estáticos** sobre **89 concursos únicos** de **1,683** (**5.29%** del histórico, cubriendo **17/17 años**: 2010–2026). No constituye verificación oficial completa de toda la serie histórica.
 - **Resultado de comparación local:** **0 `corpus-vs-dataset mismatches`** en **348 comparaciones de modalidad** y **42 verificaciones matemáticas del multiconjunto de 18 bolillas de Premio Extra**.
@@ -192,14 +192,14 @@ Nota metodológica: la paridad contra `observatoriodesorteos.com.ar` confirma qu
 - **Extracto PDF oficial (`Extracto_Sorteo_Q6_3399.pdf`, pág. 1):** `[03, 07, 22, 24, 25, 42]`  
 - **Gacetilla oficial contradictoria (13/08/2026):** `[03, 07, 22, 24, 25, 33]` (errata editorial `33` por `42`; la nota WordPress aún conserva la errata publicada sin fe de erratas)  
 - **Corroboración matemática Premio Extra (18 bolillas):** **CONFIRMADA** — el multiconjunto oficial de Premio Extra en la página 1 del PDF incluye exactamente el `42` y descarta `33` en Revancha (`33` pertenece únicamente a Siempre Sale, excluido de Premio Extra).  
-- **Evidencia textual preservada del extracto oficial:** `research/quini6/evidence/draw-3399-official-extract.txt` — SHA-256 verificado: `bd1f033f48c0c0c137ec25abc0c9ea85f5d51c16df0fc64113192a5e80d8811c` (coincide)  
-- **Evidencia textual preservada de la gacetilla contradictoria:** `research/quini6/evidence/draw-3399-official-press-errata.txt` — SHA-256 verificado: `a57a170ce22ab7881a4b23fe6eed098f33ca93eddee1725eaecb6fe2bb86b30b` (coincide)  
-- **Hash SHA-256 binario del archivo PDF original (`Extracto_Sorteo_Q6_3399.pdf`):** `null (no recuperable en sandbox)`  
+- **Evidencia textual preservada del extracto oficial:** `research/quini6/evidence/draw-3399-official-extract.txt` — SHA-256 verificado: `bd1f033f48c0c0c137ec25abc0c9ea85f5d51c16df0fc64113192a5e80d8811c` (coincide) | Verificación por sección (`Revancha`): `[03, 07, 22, 24, 25, 42] OK`  
+- **Evidencia textual preservada de la gacetilla contradictoria:** `research/quini6/evidence/draw-3399-official-press-errata.txt` — SHA-256 verificado: `a57a170ce22ab7881a4b23fe6eed098f33ca93eddee1725eaecb6fe2bb86b30b` (coincide) | Verificación por sección (`Revancha`): `[03, 07, 22, 24, 25, 33] OK`  
+- **Integridad binaria PDF (`Extracto_Sorteo_Q6_3399.pdf`):** `originalPdfBinarySha256=null` | artefacto binario disponible: `false` | hash binario verificado: `false` | validación de firma digital: `not_implemented_in_q0` (`signatureVerified=false`)  
 - **URLs verificadas:**
   - Extracto oficial PDF (vivo): https://www.loteriasantafe.gov.ar/uploads/extractosdigitales/Extracto_Sorteo_Q6_3399.pdf
   - Captura Wayback del PDF oficial: https://web.archive.org/web/20261020103229id_/https://www.loteriasantafe.gov.ar/uploads/extractosdigitales/Extracto_Sorteo_Q6_3399.pdf
   - Gacetilla oficial contradictoria (errata conservada): https://www.loteriasantafe.gov.ar/quini-6-sigue-haciendo-millonarios-dos-apostadores-se-llevaron-mas-de-1-481-millones/
-- **Síntesis y limitación abierta:** El texto íntegro de la pág. 1/1 del Extracto Oficial firmado (Extracto_Sorteo_Q6_3399.pdf, idéntico en origen vivo y en la captura Wayback 20261020103229id_) registra Revancha 03-07-22-24-25-42 y el multiconjunto de 18 bolillas de Premio Extra (Tradicional+La Segunda+Revancha) exige matemáticamente el 42 y descarta el 33 (que apareció únicamente en Siempre Sale). El CSV histórico coincide exactamente con el Extracto Oficial; la gacetilla WP del 13/08/2026 contiene una errata editorial documentada y preservada. **Limitación abierta:** Debido al bloqueo de egress HTTP directo del sandbox, no fue posible descargar los bytes binarios originales de Extracto_Sorteo_Q6_3399.pdf para calcular originalPdfBinarySha256 ni verificar firma digital PKCS#7; por ello el conflicto queda en estado resolved_in_content_pending_binary_pdf_sha256 y no se declara cerrado criptográficamente.
+- **Síntesis y limitación abierta:** El texto íntegro de la pág. 1/1 del Extracto Oficial firmado (Extracto_Sorteo_Q6_3399.pdf, idéntico en origen vivo y en la captura Wayback 20261020103229id_) registra Revancha 03-07-22-24-25-42 dentro de la sección REVANCHA y el multiconjunto de 18 bolillas de Premio Extra (Tradicional+La Segunda+Revancha) exige matemáticamente el 42 y descarta el 33 (que apareció únicamente en Siempre Sale). El CSV histórico coincide exactamente con el Extracto Oficial; la gacetilla WP del 13/08/2026 contiene una errata editorial documentada y preservada en su sección REVANCHA. **Limitación abierta:** Debido al bloqueo de egress HTTP directo del sandbox, los bytes binarios originales de Extracto_Sorteo_Q6_3399.pdf no están disponibles localmente (binaryArtifactPath = null, originalPdfBinarySha256 = null) y en Q0 no se ejecuta validación de firma digital PKCS#7; por ello el conflicto permanece en resolved_in_content_pending_binary_pdf_sha256.
 
 - **Nota técnica sobre extracción automática de PDFs 2026:** la conversión tabular de PDF a Markdown ocasionalmente fusiona encabezados o tokens numéricos sueltos (observado en `#3398`, `#3416`, `#3422`, `#3424`, `#3425`, `#3426`, `#3428`, `#3429`). Cada caso fue conciliado con el multiconjunto de 18 bolillas de `Premio Extra` del propio PDF oficial y coberturas externas independientes.
 

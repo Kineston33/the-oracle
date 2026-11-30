@@ -304,7 +304,9 @@ export function auditQuini6Dataset(
         options.contrast.corpusValidation.pdfRecordsDocumented >
           options.contrast.corpusValidation.pdfRecordsWithBinarySha256 ||
         options.contrast.documentaryConflicts.some(
-          (c) => c.verifiedStatus === 'resolved_in_content_pending_binary_pdf_sha256',
+          (c) =>
+            c.verifiedStatus === 'resolved_in_content_pending_binary_pdf_sha256' ||
+            !c.signatureVerified,
         )),
   );
 

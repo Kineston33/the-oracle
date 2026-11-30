@@ -9,6 +9,7 @@ import {
   validateContrastCorpus,
   verifyContrastCorpus,
   verifyDocumentaryConflicts,
+  verifySectionModalityBalls,
 } from './contrast.ts';
 import { parseCsvLine, parseStrictInt } from './csv-parser.ts';
 import { formatQuini6Ball, isValidIsoCalendarDate, normalizeQuini6Csv } from './normalizer.ts';
@@ -459,6 +460,23 @@ describe('Quini 6 Q0 — validador del corpus de contraste, procedencia y compar
     expect(codes).toContain('inconsistent_corpus_draw_modality');
     expect(codes).toContain('missing_archive_metadata');
     expect(codes).toContain('non_monotonic_corpus_date');
+
+    const unbackedPdfHashCorpus: ContrastCorpus = {
+      schemaVersion: 'test',
+      description: 'test',
+      records: [
+        makeContrastRecord({
+          pdfMetadata: {
+            ...makeContrastRecord().pdfMetadata!,
+            binaryArtifactPath: null,
+            originalPdfBinarySha256: 'c'.repeat(64),
+          },
+        }),
+      ],
+    };
+    const resUnbacked = validateContrastCorpus(unbackedPdfHashCorpus);
+    expect(resUnbacked.valid).toBe(false);
+    expect(resUnbacked.errors.map((e) => e.code)).toContain('unbacked_binary_sha256_declaration');
   });
 
   it('marca el veredicto global como NO_APTO si el corpus de contraste falla validación estructural', async () => {
@@ -581,10 +599,41 @@ describe('Quini 6 Q0 — resolución y degradación controlada de conflictos doc
       premioExtraMultiset: [3, 4, 7, 8, 16, 20, 22, 23, 24, 24, 24, 25, 25, 30, 31, 36, 33, 44],
     });
     const fakeExtractBuf = Buffer.from(
-      'EXTRACTO OFICIAL CONCURSO Nº 3399\n03 07 22 24 25 42\nCARRIVALE, GABRIELA',
+      [
+        '## EXTRACTO OFICIAL CONCURSO Nº 3399',
+        'SORTEO REALIZADO EL 12/08/2026 A LAS 21:15 EN SANTA FE',
+        '### TRADICIONAL PRIMER SORTEO',
+        '23 24 25 30 31 44',
+        '*El pozo se acumula para el primer premio del concurso siguiente según artículo 23º del reglamento',
+        '### TRADICIONAL LA SEGUNDA DEL QUINI',
+        '04 08 16 20 24 36',
+        'PREMIO POR APUESTA $',
+        '**03**',
+        '### REVANCHA',
+        '**07**',
+        '**22**',
+        '**24**',
+        '**25**',
+        '**42**',
+        '*El pozo se acumula para el primer premio del concurso siguiente según artículo 23º del reglamento',
+        '**13**',
+        '### SIEMPRE SALE',
+        '21 23 26 32 33',
+      ].join('\n'),
       'utf8',
     );
-    const fakePressBuf = Buffer.from('REVANCHA 03 07 22 24 25 33', 'utf8');
+    const fakePressBuf = Buffer.from(
+      [
+        'En Siempre Sale acertó 13 21 23 26 32 33.',
+        'TRADICIONAL PRIMER SORTEO',
+        '23 24 25 30 31 44',
+        'REVANCHA',
+        '03 07 22 24 25 33',
+        'Chequeá los próximos pozos individuales estimados:',
+        'Revancha: $3.950.000.000',
+      ].join('\n'),
+      'utf8',
+    );
     corpusBadPe.documentaryConflicts![0].authoritativeSource.extractedTextSha256 = createHash('sha256')
       .update(fakeExtractBuf)
       .digest('hex');
@@ -625,27 +674,319 @@ describe('Quini 6 Q0 — resolución y degradación controlada de conflictos doc
     expect(auditBad.verdict).toBe('NO_APTO');
   });
 
-  it('promueve a resolved_with_binary_hash únicamente cuando se aporta un SHA-256 binario verificado', async () => {
+  it('verifica la sección Revancha de forma estricta (layout PDF reordenado, Premio Extra, Siempre Sale y límites ambiguos)', async () => {
+    const expectedRevancha = [3, 7, 22, 24, 25, 42];
+
+    // 1. Sección Revancha correcta con orden visual PDF reordenado (**03** antes del título después de PREMIO POR APUESTA $)
+    const validPdfLayout = [
+      '### TRADICIONAL LA SEGUNDA DEL QUINI',
+      '**04** **08** **16** **20** **24** **36**',
+      'PREMIO POR APUESTA $',
+      '**03**',
+      '### REVANCHA',
+      '**07** **22** **24**',
+      '**1° Premio**',
+      'Estímulo',
+      '**25**',
+      '**POZO $**',
+      '**3.291.719.990,40**',
+      '36.008.366,40',
+      '**42**',
+      '**PREMIO POR APUESTA $**',
+      '**VACANTE***',
+      '*El pozo se acumula para el primer premio del concurso siguiente según artículo 23º del reglamento',
+      '**13**',
+      '### SIEMPRE SALE',
+      '21 23 26 32 33',
+    ].join('\n');
+    const passRes = verifySectionModalityBalls(validPdfLayout, 'revancha', expectedRevancha);
+    expect(passRes.ok).toBe(true);
+    expect(passRes.extractedNumbers).toEqual(expectedRevancha);
+
+    // 2. Número esperado (42) ausente en Revancha pero presente en Premio Extra o Siempre Sale -> FAIL
+    const missingInRevanchaPresentInPremioExtra = [
+      '### TRADICIONAL LA SEGUNDA DEL QUINI',
+      '04 08 16 20 24 36',
+      '### REVANCHA',
+      '03 07 22 24 25',
+      '### SIEMPRE SALE',
+      '13 21 23 26 32 42',
+      '### PREMIO EXTRA',
+      '03 04 07 08 16 20 22 23 24 24 24 25 25 30 31 36 42 44',
+    ].join('\n');
+    const failMissing = verifySectionModalityBalls(
+      missingInRevanchaPresentInPremioExtra,
+      'revancha',
+      expectedRevancha,
+    );
+    expect(failMissing.ok).toBe(false);
+
+    // 3. Número contradictorio (33) en otra modalidad (Siempre Sale) no satisface Revancha (ni el extracto ni el parte contradictorio)
+    const contradictoryInOtroBloque = [
+      '### TRADICIONAL PRIMER SORTEO',
+      '23 24 25 30 31 44',
+      '### REVANCHA',
+      '03 07 22 24 25 42',
+      '### SIEMPRE SALE',
+      '13 21 23 26 32 33',
+      'Chequeá los próximos pozos individuales estimados:',
+    ].join('\n');
+    const failContraInOther = verifySectionModalityBalls(
+      contradictoryInOtroBloque,
+      'revancha',
+      [3, 7, 22, 24, 25, 33],
+    );
+    expect(failContraInOther.ok).toBe(false);
+
+    // También debe degradar verifyDocumentaryConflicts a unresolved si 42 falta en REVANCHA aunque esté en Premio Extra
     const draws = makeSynthetic3399Draw();
-    const fakeExtractBuf = Buffer.from(
-      'EXTRACTO OFICIAL CONCURSO Nº 3399\n03 07 22 24 25 42\nCARRIVALE, GABRIELA',
+    const badExtractBuf = Buffer.from(
+      [
+        'EXTRACTO OFICIAL CONCURSO Nº 3399',
+        '### TRADICIONAL LA SEGUNDA DEL QUINI',
+        '04 08 16 20 24 36',
+        '### REVANCHA',
+        '03 07 22 24 25 33',
+        '### SIEMPRE SALE',
+        '13 21 23 26 32 42',
+        '### PREMIO EXTRA',
+        '03 04 07 08 16 20 22 23 24 24 24 25 25 30 31 36 42 44',
+        'CARRIVALE, GABRIELA',
+      ].join('\n'),
       'utf8',
     );
-    const fakePressBuf = Buffer.from('REVANCHA 03 07 22 24 25 33', 'utf8');
-    const corpus = makeSynthetic3399Corpus();
-    corpus.documentaryConflicts![0].authoritativeSource.originalPdfBinarySha256 = 'b'.repeat(64);
-    corpus.documentaryConflicts![0].authoritativeSource.extractedTextSha256 = createHash('sha256')
-      .update(fakeExtractBuf)
+    const okPressBuf = Buffer.from(
+      [
+        'TRADICIONAL PRIMER SORTEO',
+        '23 24 25 30 31 44',
+        'REVANCHA',
+        '03 07 22 24 25 33',
+        'Chequeá los próximos pozos individuales estimados:',
+      ].join('\n'),
+      'utf8',
+    );
+    const corpusSectionFail = makeSynthetic3399Corpus();
+    corpusSectionFail.documentaryConflicts![0].authoritativeSource.extractedTextSha256 = createHash(
+      'sha256',
+    )
+      .update(badExtractBuf)
       .digest('hex');
-    corpus.documentaryConflicts![0].contradictorySource.extractedTextSha256 = createHash('sha256')
-      .update(fakePressBuf)
+    corpusSectionFail.documentaryConflicts![0].contradictorySource.extractedTextSha256 = createHash(
+      'sha256',
+    )
+      .update(okPressBuf)
       .digest('hex');
+    const secConflictRes = await verifyDocumentaryConflicts(draws, corpusSectionFail, {
+      readEvidenceFile: async (rel) => (rel.includes('extract') ? badExtractBuf : okPressBuf),
+    });
+    expect(secConflictRes[0].authoritativeSectionVerified).toBe(false);
+    expect(secConflictRes[0].verifiedStatus).toBe('unresolved');
+    expect(secConflictRes[0].certaintyLevel).toBe('low_unresolved');
 
-    const res = await verifyDocumentaryConflicts(draws, corpus, {
+    // 4. Límites de sección faltantes o ambiguos no deben producir un resultado verificado
+    const missingHeading = [
+      '### TRADICIONAL LA SEGUNDA DEL QUINI',
+      '04 08 16 20 24 36',
+      '03 07 22 24 25 42',
+      '### SIEMPRE SALE',
+      '13 21 23 26 32 33',
+    ].join('\n');
+    expect(verifySectionModalityBalls(missingHeading, 'revancha', expectedRevancha).ok).toBe(false);
+
+    const duplicateHeading = [
+      '### REVANCHA',
+      '03 07 22 24 25 42',
+      '### REVANCHA',
+      '03 07 22 24 25 33',
+      '### SIEMPRE SALE',
+      '13 21 23 26 32 33',
+    ].join('\n');
+    expect(verifySectionModalityBalls(duplicateHeading, 'revancha', expectedRevancha).ok).toBe(false);
+
+    const unboundedEnd = [
+      '### TRADICIONAL LA SEGUNDA DEL QUINI',
+      '04 08 16 20 24 36',
+      '### REVANCHA',
+      '03 07 22 24 25 42',
+    ].join('\n');
+    expect(verifySectionModalityBalls(unboundedEnd, 'revancha', expectedRevancha).ok).toBe(false);
+
+    const spilledNextSection = [
+      '### REVANCHA',
+      '03 07 22 24 25 42',
+      '13 21 23 26 32 33',
+      '### PREMIO EXTRA',
+    ].join('\n');
+    expect(verifySectionModalityBalls(spilledNextSection, 'revancha', expectedRevancha).ok).toBe(
+      false,
+    );
+  });
+
+  it('impide falsa verificación criptográfica: exige bytes reales preservados, rechaza hashes fabricados/vacíos y nunca declara PKCS#7 sin validación', async () => {
+    const draws = makeSynthetic3399Draw();
+    const fakeExtractBuf = Buffer.from(
+      [
+        '## EXTRACTO OFICIAL CONCURSO Nº 3399',
+        '### TRADICIONAL LA SEGUNDA DEL QUINI',
+        '04 08 16 20 24 36',
+        'PREMIO POR APUESTA $',
+        '**03**',
+        '### REVANCHA',
+        '07 22 24 25 42',
+        '*El pozo se acumula para el primer premio del concurso siguiente según artículo 23º del reglamento',
+        '**13**',
+        '### SIEMPRE SALE',
+        '21 23 26 32 33',
+        'CARRIVALE, GABRIELA',
+      ].join('\n'),
+      'utf8',
+    );
+    const fakePressBuf = Buffer.from(
+      [
+        'TRADICIONAL PRIMER SORTEO',
+        '23 24 25 30 31 44',
+        'REVANCHA',
+        '03 07 22 24 25 33',
+        'Chequeá los próximos pozos individuales estimados:',
+      ].join('\n'),
+      'utf8',
+    );
+    const extractHash = createHash('sha256').update(fakeExtractBuf).digest('hex');
+    const pressHash = createHash('sha256').update(fakePressBuf).digest('hex');
+
+    // A. SHA-256 fabricado (no nulo) sin artefacto binario preservado NO puede conceder confianza alta
+    const fabricatedHashCorpus = makeSynthetic3399Corpus();
+    fabricatedHashCorpus.documentaryConflicts![0].authoritativeSource.originalPdfBinarySha256 =
+      'b'.repeat(64);
+    fabricatedHashCorpus.documentaryConflicts![0].authoritativeSource.binaryArtifactPath = null;
+    fabricatedHashCorpus.documentaryConflicts![0].authoritativeSource.extractedTextSha256 =
+      extractHash;
+    fabricatedHashCorpus.documentaryConflicts![0].contradictorySource.extractedTextSha256 =
+      pressHash;
+
+    const resFabricated = await verifyDocumentaryConflicts(draws, fabricatedHashCorpus, {
       readEvidenceFile: async (rel) => (rel.includes('extract') ? fakeExtractBuf : fakePressBuf),
     });
-    expect(res[0].verifiedStatus).toBe('resolved_with_binary_hash');
-    expect(res[0].certaintyLevel).toBe('high_cryptographically_verified');
+    expect(resFabricated[0].binaryArtifactAvailable).toBe(false);
+    expect(resFabricated[0].binaryHashVerified).toBe(false);
+    expect(resFabricated[0].signatureVerified).toBe(false);
+    expect(resFabricated[0].verifiedStatus).toBe('resolved_in_content_pending_binary_pdf_sha256');
+    expect(resFabricated[0].certaintyLevel).toBe(
+      'medium_high_textual_extract_and_multiset_verified_binary_unhashed',
+    );
+    expect(resFabricated[0].verificationWarnings.length).toBeGreaterThan(0);
+    expect(validateContrastCorpus(fabricatedHashCorpus).errors.map((e) => e.code)).toContain(
+      'unbacked_binary_sha256_declaration',
+    );
+
+    // B. Bytes binarios faltantes (archivo inexistente o vacío de 0 bytes) NO pueden conceder confianza alta
+    const missingBytesCorpus = makeSynthetic3399Corpus();
+    missingBytesCorpus.documentaryConflicts![0].authoritativeSource.binaryArtifactPath =
+      'research/quini6/evidence/draw-3399-missing.pdf';
+    missingBytesCorpus.documentaryConflicts![0].authoritativeSource.originalPdfBinarySha256 =
+      'b'.repeat(64);
+    missingBytesCorpus.documentaryConflicts![0].authoritativeSource.extractedTextSha256 =
+      extractHash;
+    missingBytesCorpus.documentaryConflicts![0].contradictorySource.extractedTextSha256 = pressHash;
+
+    const resEmptyBytes = await verifyDocumentaryConflicts(draws, missingBytesCorpus, {
+      readEvidenceFile: async (rel) => {
+        if (rel.endsWith('.pdf')) return Buffer.alloc(0);
+        return rel.includes('extract') ? fakeExtractBuf : fakePressBuf;
+      },
+    });
+    expect(resEmptyBytes[0].binaryArtifactAvailable).toBe(false);
+    expect(resEmptyBytes[0].binaryHashVerified).toBe(false);
+    expect(resEmptyBytes[0].verifiedStatus).toBe('resolved_in_content_pending_binary_pdf_sha256');
+    expect(resEmptyBytes[0].certaintyLevel).toBe(
+      'medium_high_textual_extract_and_multiset_verified_binary_unhashed',
+    );
+
+    const resEnoentBytes = await verifyDocumentaryConflicts(draws, missingBytesCorpus, {
+      readEvidenceFile: async (rel) => {
+        if (rel.endsWith('.pdf')) throw new Error('ENOENT: missing pdf bytes');
+        return rel.includes('extract') ? fakeExtractBuf : fakePressBuf;
+      },
+    });
+    expect(resEnoentBytes[0].binaryArtifactAvailable).toBe(false);
+    expect(resEnoentBytes[0].binaryHashVerified).toBe(false);
+    expect(resEnoentBytes[0].verifiedStatus).toBe('resolved_in_content_pending_binary_pdf_sha256');
+
+    // C. Artefacto binario real con SHA-256 coincidente pasa la verificación de hash sin reclamar PKCS#7
+    const realPdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Title (Extracto 3399) >>\n%%EOF\n');
+    const realPdfSha256 = createHash('sha256').update(realPdfBytes).digest('hex');
+    const realBinaryCorpus = makeSynthetic3399Corpus();
+    realBinaryCorpus.documentaryConflicts![0].authoritativeSource.binaryArtifactPath =
+      'research/quini6/evidence/Extracto_Sorteo_Q6_3399.pdf';
+    realBinaryCorpus.documentaryConflicts![0].authoritativeSource.originalPdfBinarySha256 =
+      realPdfSha256;
+    realBinaryCorpus.documentaryConflicts![0].authoritativeSource.extractedTextSha256 = extractHash;
+    realBinaryCorpus.documentaryConflicts![0].contradictorySource.extractedTextSha256 = pressHash;
+
+    const resRealBinary = await verifyDocumentaryConflicts(draws, realBinaryCorpus, {
+      readEvidenceFile: async (rel) => {
+        if (rel.endsWith('.pdf')) return realPdfBytes;
+        return rel.includes('extract') ? fakeExtractBuf : fakePressBuf;
+      },
+    });
+    expect(resRealBinary[0].binaryArtifactAvailable).toBe(true);
+    expect(resRealBinary[0].binaryHashVerified).toBe(true);
+    expect(resRealBinary[0].binarySha256Observed).toBe(realPdfSha256);
+    expect(resRealBinary[0].signatureVerified).toBe(false);
+    expect(resRealBinary[0].signatureVerificationStatus).toBe('not_implemented_in_q0');
+    expect(resRealBinary[0].verifiedStatus).toBe(
+      'resolved_with_verified_binary_sha256_signature_unverified',
+    );
+    expect(resRealBinary[0].certaintyLevel).toBe('high_binary_hash_verified_signature_unverified');
+
+    // D. Discrepancia de hash SHA-256 binario contra los bytes reales DEBE FALLAR (unresolved / NO_APTO)
+    const mismatchCorpus = makeSynthetic3399Corpus();
+    mismatchCorpus.documentaryConflicts![0].authoritativeSource.binaryArtifactPath =
+      'research/quini6/evidence/Extracto_Sorteo_Q6_3399.pdf';
+    mismatchCorpus.documentaryConflicts![0].authoritativeSource.originalPdfBinarySha256 =
+      'f'.repeat(64);
+    mismatchCorpus.documentaryConflicts![0].authoritativeSource.extractedTextSha256 = extractHash;
+    mismatchCorpus.documentaryConflicts![0].contradictorySource.extractedTextSha256 = pressHash;
+
+    const resMismatch = await verifyDocumentaryConflicts(draws, mismatchCorpus, {
+      readEvidenceFile: async (rel) => {
+        if (rel.endsWith('.pdf')) return realPdfBytes;
+        return rel.includes('extract') ? fakeExtractBuf : fakePressBuf;
+      },
+    });
+    expect(resMismatch[0].binaryArtifactAvailable).toBe(true);
+    expect(resMismatch[0].binaryHashVerified).toBe(false);
+    expect(resMismatch[0].binarySha256Observed).toBe(realPdfSha256);
+    expect(resMismatch[0].verifiedStatus).toBe('unresolved');
+    expect(resMismatch[0].certaintyLevel).toBe('low_unresolved');
+    expect(resMismatch[0].verificationErrors.length).toBeGreaterThan(0);
+
+    const summaryMismatch = await verifyContrastCorpus(draws, mismatchCorpus, {
+      readEvidenceFile: async (rel) => {
+        if (rel.endsWith('.pdf')) return realPdfBytes;
+        return rel.includes('extract') ? fakeExtractBuf : fakePressBuf;
+      },
+    });
+    const auditMismatch = auditQuini6Dataset(
+      normalizeQuini6Csv(
+        [
+          HEADER,
+          csvRow(3399, '2026-08-12', 'Tradicional', [23, 24, 25, 30, 31, 44]),
+          csvRow(3399, '2026-08-12', 'La Segunda', [4, 8, 16, 20, 24, 36]),
+          csvRow(3399, '2026-08-12', 'Revancha', [3, 7, 22, 24, 25, 42]),
+          csvRow(3399, '2026-08-12', 'Siempre Sale', [13, 21, 23, 26, 32, 33]),
+        ].join('\n'),
+        'test',
+      ),
+      {
+        sourcePath: 'synthetic.csv',
+        sourceBytes: 100,
+        license: 'CC BY 4.0',
+        contrast: summaryMismatch,
+      },
+    );
+    expect(auditMismatch.checkCounts.unresolvedDocumentaryConflicts).toBe(1);
+    expect(auditMismatch.verdict).toBe('NO_APTO');
   });
 });
 
@@ -741,7 +1082,15 @@ describe('Quini 6 Q0 — regresión offline completa del corpus real', () => {
     expect(conflict3399.verifiedStatus).toBe('resolved_in_content_pending_binary_pdf_sha256');
     expect(conflict3399.premioExtraSupportsAuthoritativeExtract).toBe(true);
     expect(conflict3399.authoritativeTextVerified).toBe(true);
+    expect(conflict3399.authoritativeSectionVerified).toBe(true);
+    expect(conflict3399.authoritativeSectionNumbersObserved).toEqual([3, 7, 22, 24, 25, 42]);
     expect(conflict3399.contradictoryNoticeVerified).toBe(true);
+    expect(conflict3399.contradictorySectionVerified).toBe(true);
+    expect(conflict3399.contradictorySectionNumbersObserved).toEqual([3, 7, 22, 24, 25, 33]);
+    expect(conflict3399.binaryArtifactAvailable).toBe(false);
+    expect(conflict3399.binaryHashVerified).toBe(false);
+    expect(conflict3399.signatureVerified).toBe(false);
+    expect(conflict3399.signatureVerificationStatus).toBe('not_implemented_in_q0');
     expect(conflict3399.originalPdfBinarySha256).toBeNull();
     expect(conflict3399.verificationErrors).toEqual([]);
 

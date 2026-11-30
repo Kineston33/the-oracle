@@ -36,8 +36,8 @@
   "contrastCorpusMetadata": {
     "path": "research/quini6/contrast/contrast-corpus.json",
     "schemaVersion": "quini6-q0-contrast-v1.1.0",
-    "bytes": 201561,
-    "sha256": "1f0adf2cc57977f3c4a54f57a0203d213822cd83bb1bacb5e5a3e9479068b95e",
+    "bytes": 201659,
+    "sha256": "0256af5077f479f00b44e2f890ea3d68c49c3b58a85b2651e25259429d603db9",
     "recordCount": 91,
     "uniqueDraws": 89,
     "documentaryConflictCount": 1
