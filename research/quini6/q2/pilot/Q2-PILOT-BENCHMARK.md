@@ -1,4 +1,4 @@
-# PILOTO TÉCNICO NO CONFIRMATORIO — Quini 6 Q2 (v1.0.1)
+# PILOTO TÉCNICO NO CONFIRMATORIO — Quini 6 Q2 (v1.0.2)
 
 > **ESTADO:** `ANALISIS_NO_CONFIRMATORIO` | `confirmatory=false` | `historicalConfirmatoryExecuted=false`
 
@@ -14,16 +14,17 @@ Piloto técnico reproducible sobre secuencias sintéticas N=1.683 únicamente pa
 
 ## Medición del piloto sintético (N=1683)
 
+- **Semilla piloto:** `quini6-q2-v1.0.0:pilot`
 - **Réplicas piloto por familia:** 120
 - **Calibración nula piloto por contraste:** 80
 - **Potencia piloto por escenario:** 40
-- **Familia A:** 95.7 ms (0.7976 ms/réplica)
-- **Familia B:** 180.8 ms (1.5069 ms/réplica)
-- **Calibración + potencia piloto:** 2072.2 ms
-- **Duración total del piloto:** 2412.0 ms
+- **Familia A:** 121.2 ms (1.0101 ms/réplica)
+- **Familia B:** 154.0 ms (1.2836 ms/réplica)
+- **Calibración + potencia piloto:** 1955.9 ms
+- **Duración total del piloto:** 2290.0 ms
 
 ## Proyección estimada de corrida completa registrada
 
-- **8 contrastes primarios × 20.000 réplicas (160.000):** ~184.4 s
-- **Sección 7 completa (8×20.000 ref + 8×2.000 nulos + 15×1.000 potencia):** ~216.9 s
-- **Total estimado corrida manual completa:** ~401.2 s (~6.69 min)
+- **8 contrastes primarios × 20.000 réplicas (160.000):** ~183.5 s
+- **Sección 7 completa (8×20.000 ref + 8×2.000 nulos + 15×1.000 potencia):** ~217.8 s
+- **Total estimado corrida manual completa:** ~401.3 s (~6.69 min)

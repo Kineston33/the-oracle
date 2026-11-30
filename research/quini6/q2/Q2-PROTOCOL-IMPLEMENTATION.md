@@ -1,9 +1,16 @@
-# Implementación del Protocolo Científico Quini 6 — Fase Q2 (v1.0.1)
+# Implementación del Protocolo Científico Quini 6 — Fase Q2 (v1.0.2)
 
-- **Esquema de salida:** `quini6-q2-v1.0.1`
-- **Semilla raíz registrada:** `quini6-q2-v1.0.0`
+- **Esquema de salida:** `quini6-q2-v1.0.2`
+- **Semilla raíz confirmatoria bloqueada:** `quini6-q2-v1.0.0` (sobrescritura CLI prohibida en modo confirmatorio)
 - **Nivel de significación global (FWER):** `alpha = 0.05` (referencia conservadora individual `alpha/8 = 0.00625`)
+- **Compuerta de potencia confirmatoria:** Límite inferior IC Wilson 95% $\ge 0.80$ ($\beta \le 0.20$) a $\alpha/8 = 0.00625$ en **todas** las 5 configuraciones de peso `1.50`.
 - **PRNG y muestreo:** `xoshiro128**` (`scripts/research/quini6/q1/prng.ts`) y muestreo parcial Fisher-Yates sin reemplazo sin sesgo de módulo (`sampleSixFromFortySixInto`).
+
+## Historial de enmiendas protocolarias
+
+- **`v1.0.1` → `v1.0.2` (previa a cualquier corrida confirmatoria):**
+  1. **Regla de veredicto basada en potencia (`report.ts`):** Se sustituye el uso de `max(power) >= 0.25` sobre estimaciones puntuales por una **compuerta conjuntiva sobre los 5 escenarios de peso `w = 1.50`** (`abrupt_cp421_w1.50`, `abrupt_cp842_w1.50`, `abrupt_cp1262_w1.50`, `gradual_717_966_w1.50`, `temporal_lag1_prev6_w1.50`), evaluando el **límite inferior del intervalo de confianza de Wilson al 95%** en el umbral conservador $\alpha/8 = 0.00625$ frente al mínimo estándar $1 - \beta = 0.80$ ($\beta \le 0.20$). Si cualquiera de los 5 escenarios cae por debajo de `0.80` (o falta), queda prohibido emitir `SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE` y debe emitirse `INDETERMINADO_POR_POTENCIA` (salvo que exista rechazo confirmado bajo Holm-Bonferroni global, en cuyo caso corresponde `EVIDENCIA_DE_CAMBIO_ESTADISTICO`).
+  2. **Bloqueo de semilla confirmatoria (`run-q2.ts`, `report.ts`):** Se elimina la capacidad de sobrescribir `--seed` en ejecución confirmatoria (`runFullRegisteredQ2Audit` utiliza exclusivamente `Q2_DEFAULT_SEED = quini6-q2-v1.0.0`). Las semillas personalizadas quedan restringidas estrictamente al piloto técnico sintético mediante `--pilot --pilot-seed=<semilla>`.
 
 ## 1. Principios e invariantes
 
@@ -24,7 +31,7 @@ Cada uno de los 8 contrastes primarios usa una subsemilla derivada independiente
 - `quini6-q2-v1.0.0:revancha:B_temporal_dependence`
 - `quini6-q2-v1.0.0:siempre_sale:B_temporal_dependence`
 
-## 3. Familias primarias y corrección de multiplicidad
+## 3. Familias primarias, corrección de multiplicidad y criterio de potencia
 
 ### Familia A — Cambio/quiebre de distribución marginal (`max D(s,t)`)
 - Puntos de corte admisibles: todos los cortes con al menos 250 concursos a izquierda y derecha ($n_L \in [250, N - 250]$).
@@ -39,8 +46,9 @@ Cada uno de los 8 contrastes primarios usa una subsemilla derivada independiente
 - Cualquier señal con varianza cero o pares insuficientes ($m \le 1$) se maneja explícitamente sin `NaN`/`Infinity` registrando $r=0, Z=0$ y contando el caso en `undefinedOrZeroVarianceCount`.
 - Estadístico por serie: $T_B(s) = \max |Z|$. Cada réplica Monte Carlo repite la búsqueda completa sobre los 500 pares.
 
-### Multiplicidad global
+### Multiplicidad global y compuerta conjuntiva de potencia
 - Se reúnen los 8 valores $p$ Monte Carlo crudos (`applyHolmBonferroni` de `q1/multiplicity.ts`) mediante Holm-Bonferroni global a $\alpha = 0.05$, sin asumir independencia entre series ni entre A y B.
+- Para emitir `SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE`, además de 0 rechazos globales y calidad Q0 íntegra, cada una de las 5 configuraciones de peso `1.50` (`abrupt_cp421_w1.50`, `abrupt_cp842_w1.50`, `abrupt_cp1262_w1.50`, `gradual_717_966_w1.50`, `temporal_lag1_prev6_w1.50`) debe exhibir un límite inferior del IC de Wilson al 95% $\ge 0.80$ al umbral $\alpha/8 = 0.00625$.
 
 ## 4. Bloques secundarios, sensibilidad Q0 y calibración/potencia
 
@@ -51,6 +59,6 @@ Cada uno de los 8 contrastes primarios usa una subsemilla derivada independiente
 
 ## 5. Ejecución manual y modo piloto técnico
 
-- **Corrida científica completa (manual, fuera de CI):** `npm run research:quini6:q2` (genera `research/quini6/q2/q2-report.json` y `research/quini6/q2/Q2-REPORT.md`).
+- **Corrida científica completa (manual, fuera de CI):** `npm run research:quini6:q2` (semilla confirmatoria fija `quini6-q2-v1.0.0`; genera `research/quini6/q2/q2-report.json` y `research/quini6/q2/Q2-REPORT.md`).
 - **Ayuda:** `npm run research:quini6:q2 -- --help`
-- **Piloto técnico de rendimiento (sin confirmación histórica):** `npm run research:quini6:q2 -- --pilot` (emite únicamente `ANALISIS_NO_CONFIRMATORIO` y escribe en `research/quini6/q2/pilot/`).
+- **Piloto técnico de rendimiento (sin confirmación histórica):** `npm run research:quini6:q2 -- --pilot [--pilot-seed=<semilla>]` (emite únicamente `ANALISIS_NO_CONFIRMATORIO` y escribe en `research/quini6/q2/pilot/`).

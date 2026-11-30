@@ -1,20 +1,32 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import { describe, expect, it } from 'vitest';
 
 import { QUINI6_CANONICAL_MODALITIES } from '../types.ts';
 import type { NormalizedDataset } from '../types.ts';
-import { applyHolmBonferroni } from '../q1/multiplicity.ts';
+import { applyHolmBonferroni, computeMonteCarloPValue } from '../q1/multiplicity.ts';
 import { Xoshiro128StarStar, sampleSixFromFortySixInto } from '../q1/prng.ts';
 import { Q1InputValidationError } from '../q1/input-loader.ts';
 import { buildSeriesSequencesFromDataset, loadAndValidateQ2Inputs } from './input.ts';
 import type { Q0AuditReportShape } from './input.ts';
-import { runCalibrationAndPowerSuite, sampleSixWeightedWithoutReplacementInto } from './power.ts';
-import { buildQ2AuditReport, renderQ2ReportMarkdown } from './report.ts';
+import {
+  Q2_PREDEFINED_ALTERNATIVE_SCENARIOS,
+  runCalibrationAndPowerSuite,
+  sampleSixWeightedWithoutReplacementInto,
+} from './power.ts';
+import {
+  buildQ2AuditReport,
+  determineQ2Verdict,
+  evaluateQ2PowerGate,
+  renderQ2ProtocolImplementationMarkdown,
+  renderQ2ReportMarkdown,
+} from './report.ts';
 import { getQ2CliHelpText, parseQ2CliArgs, runQ2PilotBenchmark } from './run-q2.ts';
 import { evaluateAndRunQ2Sensitivity } from './sensitivity.ts';
 import {
@@ -31,8 +43,23 @@ import {
   computeLaggedPearsonReference,
   extractDrawShapeFeatures,
 } from './statistics.ts';
-import type { ExtractionSeries, Q2SeriesSequence } from './types.ts';
-import { Q2_SCHEMA_VERSION } from './types.ts';
+import type {
+  ExtractionSeries,
+  Q2CalibrationAndPowerSummary,
+  Q2ContrastResult,
+  Q2PowerScenarioResult,
+  Q2SeriesSequence,
+} from './types.ts';
+import {
+  Q2_DEFAULT_MC_REPLICATES,
+  Q2_DEFAULT_SEED,
+  Q2_KEY_POWER_GATE_SCENARIO_IDS,
+  Q2_MIN_ACCEPTABLE_POWER,
+  Q2_PROTOCOL_VERSION,
+  Q2_SCHEMA_VERSION,
+} from './types.ts';
+
+const execFileAsync = promisify(execFile);
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 
@@ -90,14 +117,14 @@ function makeSyntheticDatasetObject(drawsCount: number, sourceSha256: string): N
         formatted: nums.map((v) => (v === 0 ? '00' : String(v).padStart(2, '0'))),
       };
     }
-    const year = 2022 + Math.floor(t / 20);
-    const month = String(1 + (Math.floor(t / 28) % 12)).padStart(2, '0');
-    const day = String((t % 28) + 1).padStart(2, '0');
+    const dt = new Date(Date.UTC(2022, 0, 1 + t));
+    const isoDate = dt.toISOString().slice(0, 10);
+    const year = dt.getUTCFullYear();
     draws.push({
       drawId: 2000 + t,
-      date: `${year}-${month}-${day}`,
+      date: isoDate,
       year,
-      dayOfWeek: 0,
+      dayOfWeek: dt.getUTCDay(),
       dayNameEs: 'domingo',
       modalities,
     });
@@ -716,3 +743,281 @@ describe('Quini 6 Fase Q2 — Sensibilidad Q0 y CLI/protocolo', () => {
     }
   });
 });
+
+function buildSyntheticContrastStub(
+  series: ExtractionSeries,
+  family: 'A_marginal_break' | 'B_temporal_dependence',
+  significant = false,
+): Q2ContrastResult {
+  const mcEstimate = computeMonteCarloPValue(significant ? 0 : 8000, Q2_DEFAULT_MC_REPLICATES);
+  const rawP = mcEstimate.pValue;
+  const holmP = significant ? rawP * 8 : Math.min(1, rawP * 8);
+  return {
+    contrastId: `${series}:${family}`,
+    series,
+    family,
+    familyLabel: family,
+    subSeed: formatQ2ContrastSubSeed(Q2_DEFAULT_SEED, series, family),
+    samplingAlgorithm: 'partial-fisher-yates-without-replacement-modulo-rejection-v1',
+    prngAlgorithm: 'xoshiro128**',
+    totalUint32Generated: 1000,
+    rejectionSamplingRetries: 0,
+    observedStatistic: 10,
+    mcEstimate,
+    rawMcPValue: rawP,
+    holmAdjustedPValue: holmP,
+    significantAtGlobalHolmAlpha: holmP <= 0.05,
+  };
+}
+
+function buildSyntheticPowerScenarioStub(
+  scenarioId: string,
+  rejectionsAt000625: number,
+  replicates = 1000,
+): Q2PowerScenarioResult {
+  const spec = Q2_PREDEFINED_ALTERNATIVE_SCENARIOS.find((s) => s.scenarioId === scenarioId);
+  const est005 = computeMonteCarloPValue(Math.min(replicates, rejectionsAt000625 + 40), replicates);
+  const est000625 = computeMonteCarloPValue(rejectionsAt000625, replicates);
+  return {
+    scenarioId,
+    alternativeType: spec?.alternativeType ?? 'abrupt_marginal',
+    evaluatedContrastFamily: spec?.evaluatedContrastFamily ?? 'A_marginal_break',
+    weight: spec?.weight ?? 1.5,
+    changePointContest1Based: spec?.changePointContest1Based ?? null,
+    rampRangeContests1Based: spec?.rampRangeContests1Based ?? null,
+    replicates,
+    referenceMcReplicates: Q2_DEFAULT_MC_REPLICATES,
+    rejectionsAt005: est005.exceedances,
+    powerAt005: est005.exceedanceRate,
+    powerSeAt005: est005.standardError,
+    powerCi95At005: est005.ci95,
+    rejectionsAt000625,
+    powerAt000625: est000625.exceedanceRate,
+    powerSeAt000625: est000625.standardError,
+    powerCi95At000625: est000625.ci95,
+    noteInstrumentOnly: 'Sintético de regresión.',
+  };
+}
+
+function makeCalibrationSummaryWithPower(
+  powerScenarios: Q2PowerScenarioResult[],
+): Q2CalibrationAndPowerSummary {
+  return {
+    calibrationMethodNote: 'Regresión sintética de compuerta de potencia.',
+    referenceMcReplicatesPerContrast: Q2_DEFAULT_MC_REPLICATES,
+    nullDatasetsPerContrast: 2000,
+    powerReplicatesPerScenario: 1000,
+    singleFindingConservativeAlpha: 0.00625,
+    marginalCalibration: [],
+    powerScenarios,
+  };
+}
+
+describe('Quini 6 Fase Q2 (v1.0.2) — Regresión de compuerta conjuntiva de potencia', () => {
+  it('identifica exactamente las 5 configuraciones distintas con peso 1.50 en los escenarios predefinidos', () => {
+    const w150Ids = Q2_PREDEFINED_ALTERNATIVE_SCENARIOS.filter(
+      (s) => Math.abs(s.weight - 1.5) < 1e-9,
+    ).map((s) => s.scenarioId);
+    expect(w150Ids).toHaveLength(5);
+    expect(new Set(w150Ids)).toEqual(new Set(Q2_KEY_POWER_GATE_SCENARIO_IDS));
+  });
+
+  it('impide veredicto SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE cuando un escenario w=1.50 tiene alta potencia y los restantes 4 son insuficientes', async () => {
+    const { tmpDir, manifestSha256, normalizedSha256, q0Audit } = await createTempValidQ0Repo(520);
+    try {
+      const { validated } = await loadAndValidateQ2Inputs({
+        repoRoot: tmpDir,
+        expectedManifestSha256: manifestSha256,
+        expectedNormalizedSha256: normalizedSha256,
+      });
+
+      const contrasts: Q2ContrastResult[] = [];
+      for (const fam of ['A_marginal_break', 'B_temporal_dependence'] as const) {
+        for (const s of QUINI6_CANONICAL_MODALITIES) {
+          contrasts.push(buildSyntheticContrastStub(s, fam, false));
+        }
+      }
+
+      // Caso crítico de revisión: 1 escenario con potencia altísima (0.96) y los 4 restantes con potencia inadecuada (0.28..0.40)
+      const calPowOneStrongFourWeak = makeCalibrationSummaryWithPower([
+        buildSyntheticPowerScenarioStub('abrupt_cp842_w1.50', 960),
+        buildSyntheticPowerScenarioStub('abrupt_cp421_w1.50', 380),
+        buildSyntheticPowerScenarioStub('abrupt_cp1262_w1.50', 350),
+        buildSyntheticPowerScenarioStub('gradual_717_966_w1.50', 310),
+        buildSyntheticPowerScenarioStub('temporal_lag1_prev6_w1.50', 280),
+      ]);
+
+      const decision = determineQ2Verdict({
+        validated,
+        q0AuditReport: q0Audit,
+        replicates: Q2_DEFAULT_MC_REPLICATES,
+        minSideDraws: 250,
+        contrasts,
+        calibrationAndPower: calPowOneStrongFourWeak,
+      });
+
+      expect(decision.verdict).toBe('INDETERMINADO_POR_POTENCIA');
+      expect(decision.powerGate.allRequiredPresent).toBe(true);
+      expect(decision.powerGate.allRequiredPassed).toBe(false);
+      expect(decision.powerGate.checks.filter((c) => c.passed)).toHaveLength(1);
+      expect(decision.powerGate.checks.filter((c) => !c.passed)).toHaveLength(4);
+      expect(decision.rationale).toContain('temporal_lag1_prev6_w1.50');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('usa el límite inferior de Wilson al 95% (bloquea estimación puntual 0.810 cuyo LB95 < 0.80) y exige los 5 escenarios presentes', async () => {
+    const { tmpDir, manifestSha256, normalizedSha256, q0Audit } = await createTempValidQ0Repo(520);
+    try {
+      const { validated } = await loadAndValidateQ2Inputs({
+        repoRoot: tmpDir,
+        expectedManifestSha256: manifestSha256,
+        expectedNormalizedSha256: normalizedSha256,
+      });
+
+      const contrasts: Q2ContrastResult[] = [];
+      for (const fam of ['A_marginal_break', 'B_temporal_dependence'] as const) {
+        for (const s of QUINI6_CANONICAL_MODALITIES) {
+          contrasts.push(buildSyntheticContrastStub(s, fam, false));
+        }
+      }
+
+      // 810/1000 = 0.810 >= 0.80 puntual, pero Wilson LB95 ≈ 0.7845 < 0.80
+      const calPowBorderlineWilson = makeCalibrationSummaryWithPower(
+        Q2_KEY_POWER_GATE_SCENARIO_IDS.map((id) => buildSyntheticPowerScenarioStub(id, 810)),
+      );
+      const borderline = determineQ2Verdict({
+        validated,
+        q0AuditReport: q0Audit,
+        replicates: Q2_DEFAULT_MC_REPLICATES,
+        minSideDraws: 250,
+        contrasts,
+        calibrationAndPower: calPowBorderlineWilson,
+      });
+      expect(borderline.verdict).toBe('INDETERMINADO_POR_POTENCIA');
+      expect(borderline.powerGate.minPointEstimate).toBeCloseTo(0.81, 4);
+      expect(borderline.powerGate.minWilsonLowerBound95!).toBeLessThan(Q2_MIN_ACCEPTABLE_POWER);
+
+      // 850/1000 -> Wilson LB95 ≈ 0.8265 >= 0.80 en los 5 escenarios -> SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE
+      const calPowPassAll = makeCalibrationSummaryWithPower(
+        Q2_KEY_POWER_GATE_SCENARIO_IDS.map((id) => buildSyntheticPowerScenarioStub(id, 850)),
+      );
+      const passDecision = determineQ2Verdict({
+        validated,
+        q0AuditReport: q0Audit,
+        replicates: Q2_DEFAULT_MC_REPLICATES,
+        minSideDraws: 250,
+        contrasts,
+        calibrationAndPower: calPowPassAll,
+      });
+      expect(passDecision.verdict).toBe('SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE');
+      expect(passDecision.powerGate.allRequiredPassed).toBe(true);
+      expect(passDecision.powerGate.minWilsonLowerBound95!).toBeGreaterThanOrEqual(
+        Q2_MIN_ACCEPTABLE_POWER,
+      );
+
+      // Escenario w=1.50 faltante -> fail-closed INDETERMINADO_POR_POTENCIA
+      const missingOne = evaluateQ2PowerGate(
+        makeCalibrationSummaryWithPower(
+          Q2_KEY_POWER_GATE_SCENARIO_IDS.slice(0, 4).map((id) =>
+            buildSyntheticPowerScenarioStub(id, 900),
+          ),
+        ),
+      );
+      expect(missingOne.allRequiredPresent).toBe(false);
+      expect(missingOne.allRequiredPassed).toBe(false);
+      expect(missingOne.missingScenarioIds).toEqual(['temporal_lag1_prev6_w1.50']);
+
+      // Si existe rechazo global Holm significativo bajo resolución completa, prima EVIDENCIA_DE_CAMBIO_ESTADISTICO
+      const contrastsWithHit = [...contrasts];
+      contrastsWithHit[0] = buildSyntheticContrastStub('tradicional', 'A_marginal_break', true);
+      const hitDecision = determineQ2Verdict({
+        validated,
+        q0AuditReport: q0Audit,
+        replicates: Q2_DEFAULT_MC_REPLICATES,
+        minSideDraws: 250,
+        contrasts: contrastsWithHit,
+        calibrationAndPower: calPowBorderlineWilson,
+      });
+      expect(hitDecision.verdict).toBe('EVIDENCIA_DE_CAMBIO_ESTADISTICO');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Quini 6 Fase Q2 (v1.0.2) — Bloqueo de semilla confirmatoria y enmienda protocolaria', () => {
+  it('rechaza cualquier sobrescritura de semilla en modo confirmatorio y restringe --pilot-seed al piloto', async () => {
+    expect(() => parseQ2CliArgs(['--seed', 'custom-seed'])).toThrow(/bloqueada/i);
+    expect(() => parseQ2CliArgs(['--seed=custom-seed'])).toThrow(/bloqueada/i);
+    expect(() => parseQ2CliArgs(['--seed', Q2_DEFAULT_SEED])).toThrow(/bloqueada/i);
+    expect(() => parseQ2CliArgs(['--pilot-seed=bench'])).toThrow(/exclusivo del modo piloto/i);
+
+    const pilotOpts1 = parseQ2CliArgs(['--pilot', '--pilot-seed=bench-1']);
+    expect(pilotOpts1.pilot).toBe(true);
+    expect(pilotOpts1.pilotSeed).toBe('bench-1');
+
+    const pilotOpts2 = parseQ2CliArgs(['--pilot-seed', 'bench-2', '--pilot']);
+    expect(pilotOpts2.pilot).toBe(true);
+    expect(pilotOpts2.pilotSeed).toBe('bench-2');
+
+    // Verificar rechazo real de CLI en subproceso sin generar informe confirmatorio
+    const cliPath = path.join(REPO_ROOT, 'scripts/research/quini6/q2/run-q2.ts');
+    await expect(
+      execFileAsync('node', [cliPath, '--seed=attacker-seed'], { cwd: REPO_ROOT }),
+    ).rejects.toThrow();
+
+    await expect(
+      readFile(path.join(REPO_ROOT, 'research/quini6/q2/q2-report.json')),
+    ).rejects.toThrow();
+  });
+
+  it('documenta la enmienda v1.0.2 y rechaza semillas no registradas en buildQ2AuditReport', async () => {
+    const { tmpDir, manifestSha256, normalizedSha256, q0Audit } = await createTempValidQ0Repo(40);
+    try {
+      const { validated } = await loadAndValidateQ2Inputs({
+        repoRoot: tmpDir,
+        expectedManifestSha256: manifestSha256,
+        expectedNormalizedSha256: normalizedSha256,
+      });
+      const primary = runAllPrimaryQ2Contrasts({
+        sequences: buildSeriesSequencesFromDataset(validated.q0Dataset),
+        rootSeed: Q2_DEFAULT_SEED,
+        replicates: 15,
+        minSideDraws: 15,
+        maxLag: 5,
+      });
+      const calPow = makeCalibrationSummaryWithPower([]);
+      const blockC = computeBlockCSeriesPairOverlaps(validated.seriesSequences);
+      const famD = computeFamilyDTemporalEvolution(validated.seriesSequences);
+      const sens = evaluateAndRunQ2Sensitivity({ validated, q0AuditReport: q0Audit });
+
+      expect(() =>
+        buildQ2AuditReport({
+          validated,
+          q0AuditReport: q0Audit,
+          familyAObserved: primary.familyAObserved,
+          familyBObserved: primary.familyBObserved,
+          contrasts: primary.contrasts,
+          calibrationAndPower: calPow,
+          blockC,
+          familyD: famD,
+          sensitivity: sens,
+          rootSeed: 'non-registered-seed',
+          replicates: 15,
+          minSideDraws: 15,
+          maxLag: 5,
+        }),
+      ).toThrow(/Semilla confirmatoria bloqueada/i);
+
+      const protocolDoc = renderQ2ProtocolImplementationMarkdown();
+      expect(protocolDoc).toContain(Q2_PROTOCOL_VERSION);
+      expect(protocolDoc).toContain('0.80');
+      expect(protocolDoc).toContain(Q2_DEFAULT_SEED);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+

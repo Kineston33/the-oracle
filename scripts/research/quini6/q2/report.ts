@@ -5,6 +5,8 @@ import type {
   Q2CalibrationAndPowerSummary,
   Q2ContrastResult,
   Q2PilotBenchmarkReport,
+  Q2PowerGateEvaluation,
+  Q2PowerGateScenarioCheck,
   Q2SensitivityResult,
   Q2ValidatedData,
   Q2Verdict,
@@ -18,6 +20,8 @@ import {
   Q2_DEFAULT_SEED,
   Q2_FAMILY_A_MIN_SIDE_DRAWS,
   Q2_FAMILY_B_MAX_LAG,
+  Q2_KEY_POWER_GATE_SCENARIO_IDS,
+  Q2_MIN_ACCEPTABLE_POWER,
   Q2_PROTOCOL_VERSION,
   Q2_SCHEMA_VERSION,
   Q2_SINGLE_CONTRAST_ALPHA,
@@ -27,6 +31,72 @@ function fmt(n: number, digits = 6): string {
   return Number.isFinite(n) ? n.toFixed(digits) : 'NaN';
 }
 
+export const Q2_PROTOCOL_AMENDMENT_NOTE =
+  'Enmienda científica v1.0.2 respecto de v1.0.1 (previa a toda ejecución histórica): ' +
+  '(1) La compuerta de potencia para emitir SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE reemplaza la regla anterior basada en el máximo (>= 0.25 sobre estimación puntual) ' +
+  'por una regla conjuntiva sobre los 5 escenarios con peso w=1.50 (3 cortes abruptos, 1 rampa gradual, 1 persistencia temporal), exigiendo que el límite inferior ' +
+  'del IC de Wilson al 95% a alpha/8=0.00625 alcance al menos 0.80 (beta <= 0.20) en TODOS ellos; ' +
+  '(2) La semilla confirmatoria queda bloqueada exclusivamente en Q2_DEFAULT_SEED=quini6-q2-v1.0.0, rechazando sobrescrituras en modo confirmatorio.';
+
+export function evaluateQ2PowerGate(
+  calibrationAndPower: Q2CalibrationAndPowerSummary,
+  threshold: number = Q2_MIN_ACCEPTABLE_POWER,
+): Q2PowerGateEvaluation {
+  const byId = new Map(calibrationAndPower.powerScenarios.map((s) => [s.scenarioId, s]));
+  const missingScenarioIds: string[] = [];
+  const checks: Q2PowerGateScenarioCheck[] = [];
+
+  for (const id of Q2_KEY_POWER_GATE_SCENARIO_IDS) {
+    const sc = byId.get(id);
+    if (!sc) {
+      missingScenarioIds.push(id);
+      continue;
+    }
+    const lb95 = sc.powerCi95At000625[0];
+    checks.push({
+      scenarioId: sc.scenarioId,
+      alternativeType: sc.alternativeType,
+      evaluatedContrastFamily: sc.evaluatedContrastFamily,
+      weight: sc.weight,
+      pointEstimateAt000625: sc.powerAt000625,
+      wilsonLowerBound95At000625: lb95,
+      wilsonUpperBound95At000625: sc.powerCi95At000625[1],
+      requiredThreshold: threshold,
+      passed: lb95 >= threshold,
+    });
+  }
+
+  const allRequiredPresent = missingScenarioIds.length === 0;
+  const allRequiredPassed =
+    allRequiredPresent &&
+    checks.length === Q2_KEY_POWER_GATE_SCENARIO_IDS.length &&
+    checks.every((c) => c.passed);
+
+  const minPointEstimate =
+    checks.length > 0 ? Math.min(...checks.map((c) => c.pointEstimateAt000625)) : null;
+  const minWilsonLowerBound95 =
+    checks.length > 0 ? Math.min(...checks.map((c) => c.wilsonLowerBound95At000625)) : null;
+
+  return {
+    ruleId: 'all_five_w150_wilson_lb95_gte_0.80_at_alpha_over_8',
+    threshold,
+    thresholdMetric: 'wilson_95_lower_bound_at_alpha_over_8',
+    thresholdRationale:
+      `El estándar estadístico confirmatorio clásico fija una potencia mínima de 1 - beta = ${threshold.toFixed(2)} (error Tipo II beta <= 0.20) ` +
+      `para no emitir un veredicto global de ausencia de cambio detectable cuando un régimen alternativo relevante permanece subdetectado. ` +
+      `El umbral anterior de 0.25 permitía hasta un 75% de falsos negativos y evaluaba únicamente el máximo entre escenarios, ocultando escenarios ciegos. ` +
+      `La regla enmendada evalúa el límite inferior del IC de Wilson al 95% al nivel conservador de Holm de primer paso (alpha/8=${Q2_SINGLE_CONTRAST_ALPHA}) ` +
+      `para proteger contra fluctuaciones favorables en M=1.000 réplicas y exige su cumplimiento conjunto en las 5 configuraciones distintas con peso 1.50.`,
+    requiredScenarioIds: [...Q2_KEY_POWER_GATE_SCENARIO_IDS],
+    missingScenarioIds,
+    allRequiredPresent,
+    allRequiredPassed,
+    minPointEstimate,
+    minWilsonLowerBound95,
+    checks,
+  };
+}
+
 export function determineQ2Verdict(params: {
   validated: Q2ValidatedData;
   q0AuditReport: Q0AuditReportShape;
@@ -34,8 +104,9 @@ export function determineQ2Verdict(params: {
   minSideDraws: number;
   contrasts: Q2ContrastResult[];
   calibrationAndPower: Q2CalibrationAndPowerSummary;
-}): { verdict: Q2Verdict; rationale: string } {
+}): { verdict: Q2Verdict; rationale: string; powerGate: Q2PowerGateEvaluation } {
   const { validated, q0AuditReport, replicates, minSideDraws, contrasts, calibrationAndPower } = params;
+  const powerGate = evaluateQ2PowerGate(calibrationAndPower);
 
   if (
     !q0AuditReport.integrityClean ||
@@ -47,27 +118,18 @@ export function determineQ2Verdict(params: {
       verdict: 'INDETERMINADO_POR_CALIDAD',
       rationale:
         'Existen fallas o inconsistencias de integridad en la base Q0 que impiden sostener un veredicto confirmatorio válido.',
+      powerGate,
     };
   }
 
   const drawCount = validated.q0Dataset.draws.length;
-  const maxPowerAt150Conservative = Math.max(
-    0,
-    ...calibrationAndPower.powerScenarios
-      .filter((s) => Math.abs(s.weight - 1.5) < 1e-9)
-      .map((s) => s.powerAt000625),
-  );
-
-  if (
-    replicates < Q2_DEFAULT_MC_REPLICATES ||
-    drawCount < 2 * minSideDraws ||
-    (calibrationAndPower.powerScenarios.length > 0 && maxPowerAt150Conservative < 0.25)
-  ) {
+  if (replicates < Q2_DEFAULT_MC_REPLICATES || drawCount < 2 * minSideDraws) {
     return {
       verdict: 'INDETERMINADO_POR_POTENCIA',
       rationale:
-        `Resolución Monte Carlo, longitud de serie o potencia en escenarios sintéticos extremos (w=1.50, máx potencia a alpha/8=${maxPowerAt150Conservative.toFixed(3)}) ` +
-        `insuficiente para emitir un veredicto confirmatorio concluyente (replicates=${replicates}, draws=${drawCount}).`,
+        `Resolución Monte Carlo o longitud de serie insuficiente para inferencia confirmatoria ` +
+        `(replicates=${replicates}, mínimo=${Q2_DEFAULT_MC_REPLICATES}; draws=${drawCount}, mínimo=${2 * minSideDraws}).`,
+      powerGate,
     };
   }
 
@@ -82,6 +144,27 @@ export function determineQ2Verdict(params: {
         `Al menos uno de los 8 contrastes primarios (4 series de extracción × 2 familias) resultó significativo tras ` +
         `corrección global de Holm-Bonferroni (alpha=${Q2_ALPHA}): ${desc}. ` +
         `Esto indica evidencia estadística de heterogeneidad temporal o dependencia respecto de H0, pero NO demuestra manipulación física ni habilita predicción o ventaja de apuesta.`,
+      powerGate,
+    };
+  }
+
+  if (!powerGate.allRequiredPassed) {
+    const failingSummary = powerGate.checks
+      .filter((c) => !c.passed)
+      .map(
+        (c) =>
+          `${c.scenarioId} (puntual=${c.pointEstimateAt000625.toFixed(3)}, Wilson_LB95=${c.wilsonLowerBound95At000625.toFixed(3)} < ${powerGate.threshold.toFixed(2)})`,
+      );
+    const missingSummary = powerGate.missingScenarioIds.map((id) => `${id} (ausente)`);
+    const details = [...missingSummary, ...failingSummary].join('; ');
+
+    return {
+      verdict: 'INDETERMINADO_POR_POTENCIA',
+      rationale:
+        `Aunque ningún contraste primario superó Holm-Bonferroni global (alpha=${Q2_ALPHA}), la compuerta conjuntiva de potencia ` +
+        `sobre los 5 escenarios predefinidos de peso w=1.50 (criterio: límite inferior Wilson 95% >= ${powerGate.threshold.toFixed(2)} a alpha/8=${Q2_SINGLE_CONTRAST_ALPHA}) ` +
+        `NO se cumplió en todos ellos: ${details}. Por protocolo enmendado ${Q2_PROTOCOL_VERSION}, queda prohibido emitir SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE cuando alguno de los escenarios de referencia permanece insuficientemente detectable.`,
+      powerGate,
     };
   }
 
@@ -89,8 +172,11 @@ export function determineQ2Verdict(params: {
     verdict: 'SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE',
     rationale:
       `Ninguno de los 8 contrastes primarios (4 series de extracción × Familias A y B) superó el umbral de significación ` +
-      `tras calibración Monte Carlo (${replicates} réplicas por contraste) y corrección global de Holm-Bonferroni (alpha=${Q2_ALPHA}). ` +
+      `tras calibración Monte Carlo (${replicates} réplicas por contraste) y corrección global de Holm-Bonferroni (alpha=${Q2_ALPHA}), ` +
+      `y todas las 5 configuraciones de referencia con peso w=1.50 (3 abruptas, 1 gradual, 1 persistencia lag-1) alcanzaron un límite inferior Wilson 95% >= ${powerGate.threshold.toFixed(2)} ` +
+      `(mínimo observado=${powerGate.minWilsonLowerBound95?.toFixed(4) ?? 'N/D'}) a alpha/8=${Q2_SINGLE_CONTRAST_ALPHA}. ` +
       `Compatible empíricamente con estabilidad temporal y ausencia de dependencia serial detectable dentro de los límites de potencia medidos en la Sección 7; NO constituye prueba de aleatoriedad física absoluta.`,
+    powerGate,
   };
 }
 
@@ -126,6 +212,13 @@ export function buildQ2AuditReport(params: {
     maxLag = Q2_FAMILY_B_MAX_LAG,
   } = params;
 
+  if (rootSeed !== Q2_DEFAULT_SEED) {
+    throw new Error(
+      `Semilla confirmatoria bloqueada: se esperaba '${Q2_DEFAULT_SEED}', recibido '${rootSeed}'. ` +
+        `Las semillas personalizadas están prohibidas en informes confirmatorios Q2.`,
+    );
+  }
+
   const zeroBallCountObserved = {} as Record<(typeof QUINI6_CANONICAL_MODALITIES)[number], number>;
   const fortyFiveBallCountObserved = {} as Record<(typeof QUINI6_CANONICAL_MODALITIES)[number], number>;
 
@@ -154,6 +247,7 @@ export function buildQ2AuditReport(params: {
   return {
     schemaVersion: Q2_SCHEMA_VERSION,
     protocolVersion: Q2_PROTOCOL_VERSION,
+    protocolAmendmentNote: Q2_PROTOCOL_AMENDMENT_NOTE,
     generatedAt: params.generatedAt ?? new Date().toISOString(),
     runMode: 'FULL_CONFIRMATORY',
     confirmatory: true,
@@ -195,6 +289,7 @@ export function buildQ2AuditReport(params: {
     },
     simulationConfig: {
       rootSeed,
+      confirmatorySeedLocked: true,
       prngAlgorithm: 'xoshiro128**',
       prngVersion: 'xoshiro128**-splitmix32-sha256-v1',
       samplingAlgorithm: contrasts[0]?.samplingAlgorithm ?? 'partial-fisher-yates-without-replacement-modulo-rejection-v1',
@@ -217,6 +312,7 @@ export function buildQ2AuditReport(params: {
       anySignificantAfterGlobalHolm: contrasts.some((c) => c.significantAtGlobalHolmAlpha),
     },
     calibrationAndPower,
+    powerGateEvaluation: verdictInfo.powerGate,
     blockCInterSeriesDescriptive: blockC,
     familyDCalendarSecondary: familyD,
     sensitivity,
@@ -239,11 +335,13 @@ export function renderQ2ReportMarkdown(report: Q2AuditReport): string {
   lines.push('');
   lines.push(`- **Esquema:** \`${report.schemaVersion}\` | **Protocolo:** \`${report.protocolVersion}\``);
   lines.push(`- **Generado:** \`${report.generatedAt}\``);
-  lines.push(`- **Modo de ejecución:** \`${report.runMode}\` (\`confirmatory=${String(report.confirmatory)}\`)`);
+  lines.push(`- **Modo de ejecución:** \`${report.runMode}\` (\`confirmatory=${String(report.confirmatory)}\`, \`confirmatorySeedLocked=${String(report.simulationConfig.confirmatorySeedLocked)}\`)`);
   lines.push(`- **Veredicto:** **\`${report.verdict}\`**`);
   lines.push(`- **Banderas obligatorias:** \`predictionGenerated=${String(report.predictionGenerated)}\`, \`numberRecommendationsGenerated=${String(report.numberRecommendationsGenerated)}\`, \`liveExternalHttpFetchesDuringRun=${report.liveExternalHttpFetchesDuringRun}\``);
   lines.push('');
   lines.push('> **Aviso científico:** ' + report.scientificNotice);
+  lines.push('');
+  lines.push('> **Enmienda protocolaria:** ' + report.protocolAmendmentNote);
   lines.push('');
   lines.push('## 1. Integridad de entradas Q0 y convenciones de serie');
   lines.push('');
@@ -262,7 +360,7 @@ export function renderQ2ReportMarkdown(report: Q2AuditReport): string {
   lines.push('## 3. Contrastes primarios confirmatorios (8 contrastes × Holm-Bonferroni global, α = 0.05)');
   lines.push('');
   lines.push(
-    `Semilla raíz \`${report.simulationConfig.rootSeed}\`, PRNG \`${report.simulationConfig.prngAlgorithm}\`, ` +
+    `Semilla raíz bloqueada \`${report.simulationConfig.rootSeed}\`, PRNG \`${report.simulationConfig.prngAlgorithm}\`, ` +
       `muestreo \`${report.simulationConfig.samplingAlgorithm}\`, ` +
       `R = ${report.simulationConfig.mcReplicatesPerContrast.toLocaleString('en-US')} réplicas por contraste.`,
   );
@@ -290,7 +388,28 @@ export function renderQ2ReportMarkdown(report: Q2AuditReport): string {
   lines.push('');
   lines.push(report.calibrationAndPower.calibrationMethodNote);
   lines.push('');
-  lines.push('### 4.1 Calibración marginal bajo H0 (2.000 datasets nulos por contraste)');
+  lines.push('### 4.1 Compuerta conjuntiva de potencia para veredicto nulo (5 escenarios w=1.50)');
+  lines.push('');
+  lines.push(report.powerGateEvaluation.thresholdRationale);
+  lines.push('');
+  lines.push(
+    `- **Regla:** \`${report.powerGateEvaluation.ruleId}\` | **Todos presentes:** \`${String(report.powerGateEvaluation.allRequiredPresent)}\` | **Todos aprobados:** \`${String(report.powerGateEvaluation.allRequiredPassed)}\``,
+  );
+  lines.push('');
+  lines.push('| Escenario w=1.50 | Tipo | Familia | Puntual (α/8) | Wilson LB 95% (α/8) | Umbral | Cumple |');
+  lines.push('|---|---|---|---:|---:|---:|:---:|');
+  for (const ck of report.powerGateEvaluation.checks) {
+    lines.push(
+      `| \`${ck.scenarioId}\` | ${ck.alternativeType} | ${ck.evaluatedContrastFamily} | ${fmt(ck.pointEstimateAt000625, 4)} | ${fmt(ck.wilsonLowerBound95At000625, 4)} | ${ck.requiredThreshold.toFixed(2)} | ${ck.passed ? 'Sí' : 'No'} |`,
+    );
+  }
+  if (report.powerGateEvaluation.missingScenarioIds.length > 0) {
+    lines.push(
+      `- **Escenarios faltantes:** ${report.powerGateEvaluation.missingScenarioIds.map((id) => `\`${id}\``).join(', ')}`,
+    );
+  }
+  lines.push('');
+  lines.push('### 4.2 Calibración marginal bajo H0 (2.000 datasets nulos por contraste)');
   lines.push('');
   lines.push('| Contraste | FPR obs. (α=0.05) | IC Wilson 95% (0.05) | FPR obs. (α/8=0.00625) | IC Wilson 95% (0.00625) |');
   lines.push('|---|---:|---|---:|---|');
@@ -300,7 +419,7 @@ export function renderQ2ReportMarkdown(report: Q2AuditReport): string {
     );
   }
   lines.push('');
-  lines.push('### 4.2 Potencia en los 15 escenarios sintéticos alternativos');
+  lines.push('### 4.3 Potencia en los 15 escenarios sintéticos alternativos');
   lines.push('');
   lines.push('| Escenario | Tipo | Familia evaluada | Peso | Potencia (α=0.05) | IC Wilson 95% (0.05) | Potencia (α/8=0.00625) | IC Wilson 95% (0.00625) |');
   lines.push('|---|---|---|---:|---:|---|---:|---|');
@@ -370,6 +489,7 @@ export function renderQ2PilotBenchmarkMarkdown(pilot: Q2PilotBenchmarkReport): s
   lines.push('');
   lines.push('## Medición del piloto sintético (N=' + pilot.pilotConfig.drawLengthPerSyntheticSeries + ')');
   lines.push('');
+  lines.push(`- **Semilla piloto:** \`${pilot.pilotConfig.pilotSeed}\``);
   lines.push(`- **Réplicas piloto por familia:** ${pilot.pilotConfig.pilotMcReplicatesPerFamily}`);
   lines.push(`- **Calibración nula piloto por contraste:** ${pilot.pilotConfig.pilotNullCalibrationDraws}`);
   lines.push(`- **Potencia piloto por escenario:** ${pilot.pilotConfig.pilotPowerReplicatesPerScenario}`);
@@ -392,9 +512,16 @@ export function renderQ2ProtocolImplementationMarkdown(): string {
   lines.push(`# Implementación del Protocolo Científico Quini 6 — Fase Q2 (${Q2_PROTOCOL_VERSION})`);
   lines.push('');
   lines.push(`- **Esquema de salida:** \`${Q2_SCHEMA_VERSION}\``);
-  lines.push(`- **Semilla raíz registrada:** \`${Q2_DEFAULT_SEED}\``);
+  lines.push(`- **Semilla raíz confirmatoria bloqueada:** \`${Q2_DEFAULT_SEED}\` (sobrescritura CLI prohibida en modo confirmatorio)`);
   lines.push(`- **Nivel de significación global (FWER):** \`alpha = ${Q2_ALPHA}\` (referencia conservadora individual \`alpha/8 = ${Q2_SINGLE_CONTRAST_ALPHA}\`)`);
+  lines.push(`- **Compuerta de potencia confirmatoria:** Límite inferior IC Wilson 95% $\\ge ${Q2_MIN_ACCEPTABLE_POWER.toFixed(2)}$ ($\\beta \\le 0.20$) a $\\alpha/8 = ${Q2_SINGLE_CONTRAST_ALPHA}$ en **todas** las 5 configuraciones de peso \`1.50\`.`);
   lines.push(`- **PRNG y muestreo:** \`xoshiro128**\` (\`scripts/research/quini6/q1/prng.ts\`) y muestreo parcial Fisher-Yates sin reemplazo sin sesgo de módulo (\`sampleSixFromFortySixInto\`).`);
+  lines.push('');
+  lines.push('## Historial de enmiendas protocolarias');
+  lines.push('');
+  lines.push(`- **\`v1.0.1\` → \`${Q2_PROTOCOL_VERSION}\` (previa a cualquier corrida confirmatoria):**`);
+  lines.push('  1. **Regla de veredicto basada en potencia (`report.ts`):** Se sustituye el uso de `max(power) >= 0.25` sobre estimaciones puntuales por una **compuerta conjuntiva sobre los 5 escenarios de peso `w = 1.50`** (`abrupt_cp421_w1.50`, `abrupt_cp842_w1.50`, `abrupt_cp1262_w1.50`, `gradual_717_966_w1.50`, `temporal_lag1_prev6_w1.50`), evaluando el **límite inferior del intervalo de confianza de Wilson al 95%** en el umbral conservador $\\alpha/8 = 0.00625$ frente al mínimo estándar $1 - \\beta = 0.80$ ($\\beta \\le 0.20$). Si cualquiera de los 5 escenarios cae por debajo de `0.80` (o falta), queda prohibido emitir `SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE` y debe emitirse `INDETERMINADO_POR_POTENCIA` (salvo que exista rechazo confirmado bajo Holm-Bonferroni global, en cuyo caso corresponde `EVIDENCIA_DE_CAMBIO_ESTADISTICO`).');
+  lines.push('  2. **Bloqueo de semilla confirmatoria (`run-q2.ts`, `report.ts`):** Se elimina la capacidad de sobrescribir `--seed` en ejecución confirmatoria (`runFullRegisteredQ2Audit` utiliza exclusivamente `Q2_DEFAULT_SEED = quini6-q2-v1.0.0`). Las semillas personalizadas quedan restringidas estrictamente al piloto técnico sintético mediante `--pilot --pilot-seed=<semilla>`.');
   lines.push('');
   lines.push('## 1. Principios e invariantes');
   lines.push('');
@@ -412,7 +539,7 @@ export function renderQ2ProtocolImplementationMarkdown(): string {
     }
   }
   lines.push('');
-  lines.push('## 3. Familias primarias y corrección de multiplicidad');
+  lines.push('## 3. Familias primarias, corrección de multiplicidad y criterio de potencia');
   lines.push('');
   lines.push('### Familia A — Cambio/quiebre de distribución marginal (`max D(s,t)`)');
   lines.push(`- Puntos de corte admisibles: todos los cortes con al menos ${Q2_FAMILY_A_MIN_SIDE_DRAWS} concursos a izquierda y derecha ($n_L \\in [${Q2_FAMILY_A_MIN_SIDE_DRAWS}, N - ${Q2_FAMILY_A_MIN_SIDE_DRAWS}]$).`);
@@ -427,8 +554,9 @@ export function renderQ2ProtocolImplementationMarkdown(): string {
   lines.push('- Cualquier señal con varianza cero o pares insuficientes ($m \\le 1$) se maneja explícitamente sin `NaN`/`Infinity` registrando $r=0, Z=0$ y contando el caso en `undefinedOrZeroVarianceCount`.');
   lines.push('- Estadístico por serie: $T_B(s) = \\max |Z|$. Cada réplica Monte Carlo repite la búsqueda completa sobre los 500 pares.');
   lines.push('');
-  lines.push('### Multiplicidad global');
+  lines.push('### Multiplicidad global y compuerta conjuntiva de potencia');
   lines.push('- Se reúnen los 8 valores $p$ Monte Carlo crudos (`applyHolmBonferroni` de `q1/multiplicity.ts`) mediante Holm-Bonferroni global a $\\alpha = 0.05$, sin asumir independencia entre series ni entre A y B.');
+  lines.push(`- Para emitir \`SIN_EVIDENCIA_DE_CAMBIO_DETECTABLE\`, además de 0 rechazos globales y calidad Q0 íntegra, cada una de las 5 configuraciones de peso \`1.50\` (${Q2_KEY_POWER_GATE_SCENARIO_IDS.map((id) => `\`${id}\``).join(', ')}) debe exhibir un límite inferior del IC de Wilson al 95% $\\ge ${Q2_MIN_ACCEPTABLE_POWER.toFixed(2)}$ al umbral $\\alpha/8 = ${Q2_SINGLE_CONTRAST_ALPHA}$.`);
   lines.push('');
   lines.push('## 4. Bloques secundarios, sensibilidad Q0 y calibración/potencia');
   lines.push('');
@@ -439,9 +567,9 @@ export function renderQ2ProtocolImplementationMarkdown(): string {
   lines.push('');
   lines.push('## 5. Ejecución manual y modo piloto técnico');
   lines.push('');
-  lines.push('- **Corrida científica completa (manual, fuera de CI):** `npm run research:quini6:q2` (genera `research/quini6/q2/q2-report.json` y `research/quini6/q2/Q2-REPORT.md`).');
+  lines.push('- **Corrida científica completa (manual, fuera de CI):** `npm run research:quini6:q2` (semilla confirmatoria fija `quini6-q2-v1.0.0`; genera `research/quini6/q2/q2-report.json` y `research/quini6/q2/Q2-REPORT.md`).');
   lines.push('- **Ayuda:** `npm run research:quini6:q2 -- --help`');
-  lines.push('- **Piloto técnico de rendimiento (sin confirmación histórica):** `npm run research:quini6:q2 -- --pilot` (emite únicamente `ANALISIS_NO_CONFIRMATORIO` y escribe en `research/quini6/q2/pilot/`).');
+  lines.push('- **Piloto técnico de rendimiento (sin confirmación histórica):** `npm run research:quini6:q2 -- --pilot [--pilot-seed=<semilla>]` (emite únicamente `ANALISIS_NO_CONFIRMATORIO` y escribe en `research/quini6/q2/pilot/`).');
   lines.push('');
   return lines.join('\n');
 }

@@ -1,11 +1,19 @@
 import type { CanonicalModality, NormalizedDataset } from '../types.ts';
 import type { MonteCarloPValueEstimate, Q1InputVerification } from '../q1/types.ts';
 
-export const Q2_SCHEMA_VERSION = 'quini6-q2-v1.0.1' as const;
-export const Q2_PROTOCOL_VERSION = 'v1.0.1' as const;
+export const Q2_SCHEMA_VERSION = 'quini6-q2-v1.0.2' as const;
+export const Q2_PROTOCOL_VERSION = 'v1.0.2' as const;
 export const Q2_DEFAULT_SEED = 'quini6-q2-v1.0.0' as const;
 export const Q2_ALPHA = 0.05 as const;
 export const Q2_SINGLE_CONTRAST_ALPHA = Q2_ALPHA / 8; // 0.00625
+export const Q2_MIN_ACCEPTABLE_POWER = 0.8 as const;
+export const Q2_KEY_POWER_GATE_SCENARIO_IDS = [
+  'abrupt_cp421_w1.50',
+  'abrupt_cp842_w1.50',
+  'abrupt_cp1262_w1.50',
+  'gradual_717_966_w1.50',
+  'temporal_lag1_prev6_w1.50',
+] as const;
 export const Q2_DEFAULT_MC_REPLICATES = 20_000 as const;
 export const Q2_DEFAULT_CALIBRATION_NULL_DATASETS = 2_000 as const;
 export const Q2_DEFAULT_POWER_REPLICATES = 1_000 as const;
@@ -247,9 +255,36 @@ export interface Q2CalibrationAndPowerSummary {
   powerScenarios: Q2PowerScenarioResult[];
 }
 
+export interface Q2PowerGateScenarioCheck {
+  scenarioId: string;
+  alternativeType: Q2AlternativeFamily;
+  evaluatedContrastFamily: Q2PrimaryFamily;
+  weight: number;
+  pointEstimateAt000625: number;
+  wilsonLowerBound95At000625: number;
+  wilsonUpperBound95At000625: number;
+  requiredThreshold: number;
+  passed: boolean;
+}
+
+export interface Q2PowerGateEvaluation {
+  ruleId: 'all_five_w150_wilson_lb95_gte_0.80_at_alpha_over_8';
+  threshold: number;
+  thresholdMetric: 'wilson_95_lower_bound_at_alpha_over_8';
+  thresholdRationale: string;
+  requiredScenarioIds: readonly string[];
+  missingScenarioIds: string[];
+  allRequiredPresent: boolean;
+  allRequiredPassed: boolean;
+  minPointEstimate: number | null;
+  minWilsonLowerBound95: number | null;
+  checks: Q2PowerGateScenarioCheck[];
+}
+
 export interface Q2AuditReport {
   schemaVersion: typeof Q2_SCHEMA_VERSION;
   protocolVersion: typeof Q2_PROTOCOL_VERSION;
+  protocolAmendmentNote: string;
   generatedAt: string;
   runMode: 'FULL_CONFIRMATORY';
   confirmatory: true;
@@ -283,6 +318,7 @@ export interface Q2AuditReport {
   };
   simulationConfig: {
     rootSeed: string;
+    confirmatorySeedLocked: true;
     prngAlgorithm: 'xoshiro128**';
     prngVersion: string;
     samplingAlgorithm: string;
@@ -305,6 +341,7 @@ export interface Q2AuditReport {
     anySignificantAfterGlobalHolm: boolean;
   };
   calibrationAndPower: Q2CalibrationAndPowerSummary;
+  powerGateEvaluation: Q2PowerGateEvaluation;
   blockCInterSeriesDescriptive: BlockCDescriptiveSummary;
   familyDCalendarSecondary: FamilyDSecondarySummary;
   sensitivity: Q2SensitivityResult;

@@ -41,7 +41,7 @@ export interface Q2CliOptions {
   pilot: boolean;
   writeProtocolDocOnly: boolean;
   outputDir?: string;
-  seed: string;
+  pilotSeed?: string;
   pilotReplicates: number;
   pilotNulls: number;
   pilotPower: number;
@@ -63,7 +63,6 @@ export function parseQ2CliArgs(argv: readonly string[]): Q2CliOptions {
     help: false,
     pilot: false,
     writeProtocolDocOnly: false,
-    seed: Q2_DEFAULT_SEED,
     pilotReplicates: 120,
     pilotNulls: 80,
     pilotPower: 40,
@@ -82,12 +81,23 @@ export function parseQ2CliArgs(argv: readonly string[]): Q2CliOptions {
       opts.outputDir = argv[i];
     } else if (arg.startsWith('--output-dir=')) {
       opts.outputDir = arg.slice('--output-dir='.length);
-    } else if (arg === '--seed') {
+    } else if (arg === '--seed' || arg.startsWith('--seed=')) {
+      throw new Error(
+        `Sobrescritura de semilla rechazada (${arg}): la ejecución confirmatoria Q2 está bloqueada exclusivamente en '${Q2_DEFAULT_SEED}'. ` +
+          `Para benchmarks sintéticos utilizá '--pilot --pilot-seed=<semilla>'.`,
+      );
+    } else if (arg === '--pilot-seed') {
       i += 1;
-      if (!argv[i]) throw new Error('--seed requiere un valor.');
-      opts.seed = argv[i];
-    } else if (arg.startsWith('--seed=')) {
-      opts.seed = arg.slice('--seed='.length);
+      if (!argv[i] || argv[i].trim().length === 0) {
+        throw new Error('--pilot-seed requiere un valor no vacío.');
+      }
+      opts.pilotSeed = argv[i];
+    } else if (arg.startsWith('--pilot-seed=')) {
+      const val = arg.slice('--pilot-seed='.length);
+      if (val.trim().length === 0) {
+        throw new Error('--pilot-seed requiere un valor no vacío.');
+      }
+      opts.pilotSeed = val;
     } else if (arg === '--pilot-replicates') {
       i += 1;
       opts.pilotReplicates = parsePositiveInt('--pilot-replicates', argv[i]);
@@ -125,6 +135,12 @@ export function parseQ2CliArgs(argv: readonly string[]): Q2CliOptions {
     }
   }
 
+  if (opts.pilotSeed !== undefined && !opts.pilot) {
+    throw new Error(
+      `El flag '--pilot-seed' es exclusivo del modo piloto técnico ('--pilot'); no se permiten semillas personalizadas en modo confirmatorio.`,
+    );
+  }
+
   return opts;
 }
 
@@ -137,9 +153,9 @@ export function getQ2CliHelpText(): string {
     '  npm run research:quini6:q2 -- --help        Muestra esta ayuda.',
     '  npm run research:quini6:q2 -- --pilot       Ejecuta únicamente un piloto técnico sintético (NO confirmatorio).',
     '',
-    'Parámetros registrados para la corrida científica completa:',
+    'Parámetros registrados y bloqueados para la corrida científica completa:',
     `  - Esquema / protocolo:       ${Q2_SCHEMA_VERSION} (${Q2_PROTOCOL_VERSION})`,
-    `  - Semilla raíz:              ${Q2_DEFAULT_SEED}`,
+    `  - Semilla raíz (bloqueada):  ${Q2_DEFAULT_SEED} (sobrescritura confirmatoria rechazada)`,
     `  - Réplicas MC / contraste:   ${Q2_DEFAULT_MC_REPLICATES} (8 contrastes = 160.000 réplicas)`,
     `  - Datasets nulos / calibr.:  ${Q2_DEFAULT_CALIBRATION_NULL_DATASETS} por contraste (8 × ${Q2_DEFAULT_CALIBRATION_NULL_DATASETS})`,
     `  - Réplicas potencia / esc.:  ${Q2_DEFAULT_POWER_REPLICATES} × 15 escenarios sintéticos`,
@@ -147,6 +163,7 @@ export function getQ2CliHelpText(): string {
     '',
     'Opciones de piloto técnico (emite exclusivamente ANALISIS_NO_CONFIRMATORIO):',
     '  --pilot                      Activa modo benchmark técnico sintético (sin inferencia histórica)',
+    `  --pilot-seed=<semilla>       Semilla sintética exclusiva de piloto (default: ${Q2_DEFAULT_SEED}:pilot)`,
     '  --pilot-replicates=<N>       Réplicas sintéticas por familia en piloto (default: 120)',
     '  --pilot-nulls=<N>            Datasets nulos sintéticos por contraste en piloto (default: 80)',
     '  --pilot-power=<N>            Réplicas por escenario alternativo en piloto (default: 40)',
@@ -162,7 +179,7 @@ export async function runQ2PilotBenchmark(options: {
   pilotReplicates: number;
   pilotNulls: number;
   pilotPower: number;
-  seed?: string;
+  pilotSeed?: string;
 }): Promise<{ report: Q2PilotBenchmarkReport; jsonPath: string; mdPath: string }> {
   const totalStart = performance.now();
   const loadStart = performance.now();
@@ -177,7 +194,7 @@ export async function runQ2PilotBenchmark(options: {
   const q0LoadAndValidationMs = performance.now() - loadStart;
 
   const drawLen = validated.q0Dataset.draws.length;
-  const pilotSeed = `${options.seed ?? Q2_DEFAULT_SEED}:pilot`;
+  const pilotSeed = options.pilotSeed ?? `${Q2_DEFAULT_SEED}:pilot`;
   const scratchPool = new Uint8Array(46);
   const drawsFlat = new Uint8Array(drawLen * 6);
   const rowViews = Array.from({ length: drawLen }, (_, t) =>
@@ -307,12 +324,15 @@ export async function runQ2PilotBenchmark(options: {
   return { report, jsonPath, mdPath };
 }
 
+/**
+ * Ejecuta la auditoría científica confirmatoria completa registrada.
+ * La semilla raíz está bloqueada estrictamente en `Q2_DEFAULT_SEED` y no admite sobrescritura.
+ */
 export async function runFullRegisteredQ2Audit(options: {
   repoRoot: string;
   outputDir: string;
-  seed?: string;
 }): Promise<{ report: Q2AuditReport; jsonPath: string; mdPath: string }> {
-  const seed = options.seed ?? Q2_DEFAULT_SEED;
+  const seed = Q2_DEFAULT_SEED;
   const { validated, q0AuditReport } = await loadAndValidateQ2Inputs({
     repoRoot: options.repoRoot,
   });
@@ -391,7 +411,7 @@ async function main(): Promise<void> {
       pilotReplicates: cli.pilotReplicates,
       pilotNulls: cli.pilotNulls,
       pilotPower: cli.pilotPower,
-      seed: cli.seed,
+      pilotSeed: cli.pilotSeed,
     });
     process.stdout.write(
       `[PILOTO Q2 NO CONFIRMATORIO] Veredicto=${res.report.verdict} | ` +
@@ -407,7 +427,6 @@ async function main(): Promise<void> {
   const res = await runFullRegisteredQ2Audit({
     repoRoot,
     outputDir: outDir,
-    seed: cli.seed,
   });
   process.stdout.write(
     `[Q2 COMPLETO] Veredicto=${res.report.verdict} | Salidas: ${res.jsonPath}, ${res.mdPath}\n`,
