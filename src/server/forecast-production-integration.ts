@@ -2,7 +2,7 @@
  * THE ORACLE — Verifiable Production Integration Suite for `POST /v1/forecasts`
  *
  * Executes REAL HTTP integration verification against a live deployed
- * THE ORACLE server (e.g. Render + Neon PostgreSQL 16 + Gemini `gemini-3.8-flash`).
+ * THE ORACLE server (e.g. Render + Neon PostgreSQL 16 + Gemini `gemini-3.5-flash-lite`).
  *
  * Strict Guarantees:
  *   1. ZERO mocks: issues real HTTP requests (`fetch`) against the target server's

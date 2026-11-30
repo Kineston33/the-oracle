@@ -558,7 +558,7 @@ describe('Real PostgreSQL 16 + HTTP + Production-Verifier Integration Suite (Moc
     expect(report.observedService.runtimeRole).toBe('oracle_app');
     expect(report.observedService.geminiConfigured).toBe(true);
     expect(report.observedService.geminiStatus).toBe('ready');
-    expect(report.observedService.geminiModel).toBe('gemini-3.8-flash');
+    expect(report.observedService.geminiModel).toBe('gemini-3.5-flash-lite');
     expect(report.observedService.scientificPipelineAvailable).toBe(true);
     expect(report.ledgerBaseline.mutated).toBe(false);
     expect(report.ledgerBaseline.officialCountBefore).toBe(
