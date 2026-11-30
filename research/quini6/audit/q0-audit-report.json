@@ -1,0 +1,1891 @@
+{
+  "schemaVersion": "quini6-q0-v1.0.0",
+  "generatedAt": "2026-11-30T17:19:18.384Z",
+  "source": {
+    "path": "research/quini6/raw/quini6.csv",
+    "bytes": 416888,
+    "lines": 6733,
+    "sha256": "d8fd4dd5cbb5a12f0f541f21f1e4a6a51d2a38e3d172bf28084ac0ed122034be",
+    "license": "CC BY 4.0"
+  },
+  "verdict": "APTO_CON_OBSERVACIONES",
+  "integrityClean": true,
+  "summary": {
+    "rawRowsParsed": 6732,
+    "canonicalModalityRows": 6732,
+    "excludedModalityRowsIgnored": 0,
+    "normalizedDraws": 1683,
+    "drawIdSpan": {
+      "min": 1748,
+      "max": 3430
+    },
+    "dateSpan": {
+      "min": "2010-07-11",
+      "max": "2026-11-29"
+    },
+    "totalBallSlots": 40392,
+    "zeroBallCount": 901,
+    "fortyFiveBallCount": 893,
+    "observedMinBall": 0,
+    "observedMaxBall": 45,
+    "weekdayDistribution": {
+      "domingo": 832,
+      "miércoles": 813,
+      "martes": 6,
+      "jueves": 20,
+      "lunes": 8,
+      "sábado": 2,
+      "viernes": 2
+    }
+  },
+  "checkCounts": {
+    "malformedCsvRows": 0,
+    "invalidDrawIds": 0,
+    "invalidDates": 0,
+    "unknownModalities": 0,
+    "excludedModalityRowsIgnored": 0,
+    "wrongBallCounts": 0,
+    "outOfRangeNumbers": 0,
+    "duplicateNumbers": 0,
+    "unsortedModalityRows": 0,
+    "duplicateModalities": 0,
+    "duplicateRecords": 0,
+    "incompleteDraws": 0,
+    "inconsistentDates": 0,
+    "nonMonotonicDrawDates": 0,
+    "drawIdGaps": 0,
+    "missingDrawIdsTotal": 0,
+    "unexpectedWeekdays": 38,
+    "multiDayScheduleGaps": 5
+  },
+  "fatalErrorCount": 0,
+  "warningCount": 0,
+  "infoCount": 43,
+  "findings": [
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 1779,
+      "message": "Sorteo #1779 (2010-10-26) se realizó en día martes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2010-10-26",
+        "dayOfWeek": 2,
+        "dayNameEs": "martes"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 1791,
+      "message": "Sorteo #1791 (2010-12-07) se realizó en día martes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2010-12-07",
+        "dayOfWeek": 2,
+        "dayNameEs": "martes"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 1817,
+      "message": "Sorteo #1817 (2011-03-10) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2011-03-10",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 1832,
+      "message": "Sorteo #1832 (2011-05-02) se realizó en día lunes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2011-05-02",
+        "dayOfWeek": 1,
+        "dayNameEs": "lunes"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 1839,
+      "message": "Sorteo #1839 (2011-05-26) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2011-05-26",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 1900,
+      "message": "Sorteo #1900 (2011-12-26) se realizó en día lunes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2011-12-26",
+        "dayOfWeek": 1,
+        "dayNameEs": "lunes"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2005,
+      "message": "Sorteo #2005 (2012-12-27) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2012-12-27",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2007,
+      "message": "Sorteo #2007 (2013-01-03) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2013-01-03",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2033,
+      "message": "Sorteo #2033 (2013-04-04) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2013-04-04",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2041,
+      "message": "Sorteo #2041 (2013-05-02) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2013-05-02",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2109,
+      "message": "Sorteo #2109 (2013-12-26) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2013-12-26",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2111,
+      "message": "Sorteo #2111 (2014-01-02) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2014-01-02",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2137,
+      "message": "Sorteo #2137 (2014-04-03) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2014-04-03",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2165,
+      "message": "Sorteo #2165 (2014-07-10) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2014-07-10",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2213,
+      "message": "Sorteo #2213 (2014-12-23) se realizó en día martes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2014-12-23",
+        "dayOfWeek": 2,
+        "dayNameEs": "martes"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2215,
+      "message": "Sorteo #2215 (2014-12-30) se realizó en día martes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2014-12-30",
+        "dayOfWeek": 2,
+        "dayNameEs": "martes"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2354,
+      "message": "Sorteo #2354 (2016-05-02) se realizó en día lunes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2016-05-02",
+        "dayOfWeek": 1,
+        "dayNameEs": "lunes"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2361,
+      "message": "Sorteo #2361 (2016-05-26) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2016-05-26",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2422,
+      "message": "Sorteo #2422 (2016-12-26) se realizó en día lunes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2016-12-26",
+        "dayOfWeek": 1,
+        "dayNameEs": "lunes"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2424,
+      "message": "Sorteo #2424 (2017-01-02) se realizó en día lunes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2017-01-02",
+        "dayOfWeek": 1,
+        "dayNameEs": "lunes"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2526,
+      "message": "Sorteo #2526 (2017-12-23) se realizó en día sábado fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2017-12-23",
+        "dayOfWeek": 6,
+        "dayNameEs": "sábado"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2528,
+      "message": "Sorteo #2528 (2017-12-30) se realizó en día sábado fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2017-12-30",
+        "dayOfWeek": 6,
+        "dayNameEs": "sábado"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2631,
+      "message": "Sorteo #2631 (2018-12-27) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2018-12-27",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2633,
+      "message": "Sorteo #2633 (2019-01-03) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2019-01-03",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2667,
+      "message": "Sorteo #2667 (2019-05-02) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2019-05-02",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2735,
+      "message": "Sorteo #2735 (2019-12-26) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2019-12-26",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2737,
+      "message": "Sorteo #2737 (2020-01-02) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2020-01-02",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "multi_day_schedule_gap",
+      "severity": "info",
+      "drawId": 2760,
+      "message": "Intervalo calendario extendido de 81 días entre #2759 (2020-03-18) y #2760 (2020-06-07) sin pérdida de numeración consecutiva.",
+      "details": {
+        "prevDrawId": 2759,
+        "prevDate": "2020-03-18",
+        "curDrawId": 2760,
+        "curDate": "2020-06-07",
+        "deltaDays": 81
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2859,
+      "message": "Sorteo #2859 (2021-05-20) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2021-05-20",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2860,
+      "message": "Sorteo #2860 (2021-05-31) se realizó en día lunes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2021-05-31",
+        "dayOfWeek": 1,
+        "dayNameEs": "lunes"
+      }
+    },
+    {
+      "code": "multi_day_schedule_gap",
+      "severity": "info",
+      "drawId": 2860,
+      "message": "Intervalo calendario extendido de 11 días entre #2859 (2021-05-20) y #2860 (2021-05-31) sin pérdida de numeración consecutiva.",
+      "details": {
+        "prevDrawId": 2859,
+        "prevDate": "2021-05-20",
+        "curDrawId": 2860,
+        "curDate": "2021-05-31",
+        "deltaDays": 11
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2861,
+      "message": "Sorteo #2861 (2021-06-03) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2021-06-03",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2919,
+      "message": "Sorteo #2919 (2021-12-24) se realizó en día viernes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2021-12-24",
+        "dayOfWeek": 5,
+        "dayNameEs": "viernes"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2920,
+      "message": "Sorteo #2920 (2021-12-31) se realizó en día viernes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2021-12-31",
+        "dayOfWeek": 5,
+        "dayNameEs": "viernes"
+      }
+    },
+    {
+      "code": "multi_day_schedule_gap",
+      "severity": "info",
+      "drawId": 2920,
+      "message": "Intervalo calendario extendido de 7 días entre #2919 (2021-12-24) y #2920 (2021-12-31) sin pérdida de numeración consecutiva.",
+      "details": {
+        "prevDrawId": 2919,
+        "prevDate": "2021-12-24",
+        "curDrawId": 2920,
+        "curDate": "2021-12-31",
+        "deltaDays": 7
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 2989,
+      "message": "Sorteo #2989 (2022-09-01) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2022-09-01",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    },
+    {
+      "code": "multi_day_schedule_gap",
+      "severity": "info",
+      "drawId": 3011,
+      "message": "Intervalo calendario extendido de 7 días entre #3010 (2022-11-13) y #3011 (2022-11-20) sin pérdida de numeración consecutiva.",
+      "details": {
+        "prevDrawId": 3010,
+        "prevDate": "2022-11-13",
+        "curDrawId": 3011,
+        "curDate": "2022-11-20",
+        "deltaDays": 7
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 3020,
+      "message": "Sorteo #3020 (2022-12-26) se realizó en día lunes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2022-12-26",
+        "dayOfWeek": 1,
+        "dayNameEs": "lunes"
+      }
+    },
+    {
+      "code": "multi_day_schedule_gap",
+      "severity": "info",
+      "drawId": 3020,
+      "message": "Intervalo calendario extendido de 8 días entre #3019 (2022-12-18) y #3020 (2022-12-26) sin pérdida de numeración consecutiva.",
+      "details": {
+        "prevDrawId": 3019,
+        "prevDate": "2022-12-18",
+        "curDrawId": 3020,
+        "curDate": "2022-12-26",
+        "deltaDays": 8
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 3022,
+      "message": "Sorteo #3022 (2023-01-02) se realizó en día lunes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2023-01-02",
+        "dayOfWeek": 1,
+        "dayNameEs": "lunes"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 3229,
+      "message": "Sorteo #3229 (2024-12-24) se realizó en día martes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2024-12-24",
+        "dayOfWeek": 2,
+        "dayNameEs": "martes"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 3231,
+      "message": "Sorteo #3231 (2024-12-31) se realizó en día martes fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2024-12-31",
+        "dayOfWeek": 2,
+        "dayNameEs": "martes"
+      }
+    },
+    {
+      "code": "unexpected_weekday",
+      "severity": "info",
+      "drawId": 3391,
+      "message": "Sorteo #3391 (2026-07-16) se realizó en día jueves fuera del calendario estándar mié/dom (reprogramación por feriado o contingencia).",
+      "details": {
+        "date": "2026-07-16",
+        "dayOfWeek": 4,
+        "dayNameEs": "jueves"
+      }
+    }
+  ],
+  "yearlySummary": [
+    {
+      "year": 2010,
+      "drawCount": 50,
+      "minDrawId": 1748,
+      "maxDrawId": 1797,
+      "firstDate": "2010-07-11",
+      "lastDate": "2010-12-29"
+    },
+    {
+      "year": 2011,
+      "drawCount": 104,
+      "minDrawId": 1798,
+      "maxDrawId": 1901,
+      "firstDate": "2011-01-02",
+      "lastDate": "2011-12-28"
+    },
+    {
+      "year": 2012,
+      "drawCount": 105,
+      "minDrawId": 1902,
+      "maxDrawId": 2006,
+      "firstDate": "2012-01-01",
+      "lastDate": "2012-12-30"
+    },
+    {
+      "year": 2013,
+      "drawCount": 104,
+      "minDrawId": 2007,
+      "maxDrawId": 2110,
+      "firstDate": "2013-01-03",
+      "lastDate": "2013-12-29"
+    },
+    {
+      "year": 2014,
+      "drawCount": 105,
+      "minDrawId": 2111,
+      "maxDrawId": 2215,
+      "firstDate": "2014-01-02",
+      "lastDate": "2014-12-30"
+    },
+    {
+      "year": 2015,
+      "drawCount": 104,
+      "minDrawId": 2216,
+      "maxDrawId": 2319,
+      "firstDate": "2015-01-04",
+      "lastDate": "2015-12-30"
+    },
+    {
+      "year": 2016,
+      "drawCount": 104,
+      "minDrawId": 2320,
+      "maxDrawId": 2423,
+      "firstDate": "2016-01-03",
+      "lastDate": "2016-12-28"
+    },
+    {
+      "year": 2017,
+      "drawCount": 105,
+      "minDrawId": 2424,
+      "maxDrawId": 2528,
+      "firstDate": "2017-01-02",
+      "lastDate": "2017-12-30"
+    },
+    {
+      "year": 2018,
+      "drawCount": 104,
+      "minDrawId": 2529,
+      "maxDrawId": 2632,
+      "firstDate": "2018-01-03",
+      "lastDate": "2018-12-30"
+    },
+    {
+      "year": 2019,
+      "drawCount": 104,
+      "minDrawId": 2633,
+      "maxDrawId": 2736,
+      "firstDate": "2019-01-03",
+      "lastDate": "2019-12-29"
+    },
+    {
+      "year": 2020,
+      "drawCount": 83,
+      "minDrawId": 2737,
+      "maxDrawId": 2819,
+      "firstDate": "2020-01-02",
+      "lastDate": "2020-12-30"
+    },
+    {
+      "year": 2021,
+      "drawCount": 101,
+      "minDrawId": 2820,
+      "maxDrawId": 2920,
+      "firstDate": "2021-01-03",
+      "lastDate": "2021-12-31"
+    },
+    {
+      "year": 2022,
+      "drawCount": 101,
+      "minDrawId": 2921,
+      "maxDrawId": 3021,
+      "firstDate": "2022-01-05",
+      "lastDate": "2022-12-28"
+    },
+    {
+      "year": 2023,
+      "drawCount": 105,
+      "minDrawId": 3022,
+      "maxDrawId": 3126,
+      "firstDate": "2023-01-02",
+      "lastDate": "2023-12-31"
+    },
+    {
+      "year": 2024,
+      "drawCount": 105,
+      "minDrawId": 3127,
+      "maxDrawId": 3231,
+      "firstDate": "2024-01-03",
+      "lastDate": "2024-12-31"
+    },
+    {
+      "year": 2025,
+      "drawCount": 104,
+      "minDrawId": 3232,
+      "maxDrawId": 3335,
+      "firstDate": "2025-01-05",
+      "lastDate": "2025-12-31"
+    },
+    {
+      "year": 2026,
+      "drawCount": 95,
+      "minDrawId": 3336,
+      "maxDrawId": 3430,
+      "firstDate": "2026-01-04",
+      "lastDate": "2026-11-29"
+    }
+  ],
+  "frequenciesByModality": {
+    "tradicional": [
+      {
+        "ball": 0,
+        "formatted": "00",
+        "count": 237
+      },
+      {
+        "ball": 1,
+        "formatted": "01",
+        "count": 226
+      },
+      {
+        "ball": 2,
+        "formatted": "02",
+        "count": 238
+      },
+      {
+        "ball": 3,
+        "formatted": "03",
+        "count": 224
+      },
+      {
+        "ball": 4,
+        "formatted": "04",
+        "count": 237
+      },
+      {
+        "ball": 5,
+        "formatted": "05",
+        "count": 233
+      },
+      {
+        "ball": 6,
+        "formatted": "06",
+        "count": 241
+      },
+      {
+        "ball": 7,
+        "formatted": "07",
+        "count": 211
+      },
+      {
+        "ball": 8,
+        "formatted": "08",
+        "count": 227
+      },
+      {
+        "ball": 9,
+        "formatted": "09",
+        "count": 238
+      },
+      {
+        "ball": 10,
+        "formatted": "10",
+        "count": 242
+      },
+      {
+        "ball": 11,
+        "formatted": "11",
+        "count": 194
+      },
+      {
+        "ball": 12,
+        "formatted": "12",
+        "count": 222
+      },
+      {
+        "ball": 13,
+        "formatted": "13",
+        "count": 205
+      },
+      {
+        "ball": 14,
+        "formatted": "14",
+        "count": 214
+      },
+      {
+        "ball": 15,
+        "formatted": "15",
+        "count": 215
+      },
+      {
+        "ball": 16,
+        "formatted": "16",
+        "count": 226
+      },
+      {
+        "ball": 17,
+        "formatted": "17",
+        "count": 214
+      },
+      {
+        "ball": 18,
+        "formatted": "18",
+        "count": 204
+      },
+      {
+        "ball": 19,
+        "formatted": "19",
+        "count": 227
+      },
+      {
+        "ball": 20,
+        "formatted": "20",
+        "count": 213
+      },
+      {
+        "ball": 21,
+        "formatted": "21",
+        "count": 228
+      },
+      {
+        "ball": 22,
+        "formatted": "22",
+        "count": 215
+      },
+      {
+        "ball": 23,
+        "formatted": "23",
+        "count": 208
+      },
+      {
+        "ball": 24,
+        "formatted": "24",
+        "count": 202
+      },
+      {
+        "ball": 25,
+        "formatted": "25",
+        "count": 224
+      },
+      {
+        "ball": 26,
+        "formatted": "26",
+        "count": 211
+      },
+      {
+        "ball": 27,
+        "formatted": "27",
+        "count": 219
+      },
+      {
+        "ball": 28,
+        "formatted": "28",
+        "count": 228
+      },
+      {
+        "ball": 29,
+        "formatted": "29",
+        "count": 207
+      },
+      {
+        "ball": 30,
+        "formatted": "30",
+        "count": 176
+      },
+      {
+        "ball": 31,
+        "formatted": "31",
+        "count": 247
+      },
+      {
+        "ball": 32,
+        "formatted": "32",
+        "count": 212
+      },
+      {
+        "ball": 33,
+        "formatted": "33",
+        "count": 227
+      },
+      {
+        "ball": 34,
+        "formatted": "34",
+        "count": 196
+      },
+      {
+        "ball": 35,
+        "formatted": "35",
+        "count": 191
+      },
+      {
+        "ball": 36,
+        "formatted": "36",
+        "count": 204
+      },
+      {
+        "ball": 37,
+        "formatted": "37",
+        "count": 214
+      },
+      {
+        "ball": 38,
+        "formatted": "38",
+        "count": 231
+      },
+      {
+        "ball": 39,
+        "formatted": "39",
+        "count": 237
+      },
+      {
+        "ball": 40,
+        "formatted": "40",
+        "count": 218
+      },
+      {
+        "ball": 41,
+        "formatted": "41",
+        "count": 223
+      },
+      {
+        "ball": 42,
+        "formatted": "42",
+        "count": 214
+      },
+      {
+        "ball": 43,
+        "formatted": "43",
+        "count": 224
+      },
+      {
+        "ball": 44,
+        "formatted": "44",
+        "count": 234
+      },
+      {
+        "ball": 45,
+        "formatted": "45",
+        "count": 220
+      }
+    ],
+    "la_segunda": [
+      {
+        "ball": 0,
+        "formatted": "00",
+        "count": 225
+      },
+      {
+        "ball": 1,
+        "formatted": "01",
+        "count": 210
+      },
+      {
+        "ball": 2,
+        "formatted": "02",
+        "count": 233
+      },
+      {
+        "ball": 3,
+        "formatted": "03",
+        "count": 224
+      },
+      {
+        "ball": 4,
+        "formatted": "04",
+        "count": 219
+      },
+      {
+        "ball": 5,
+        "formatted": "05",
+        "count": 224
+      },
+      {
+        "ball": 6,
+        "formatted": "06",
+        "count": 237
+      },
+      {
+        "ball": 7,
+        "formatted": "07",
+        "count": 184
+      },
+      {
+        "ball": 8,
+        "formatted": "08",
+        "count": 236
+      },
+      {
+        "ball": 9,
+        "formatted": "09",
+        "count": 210
+      },
+      {
+        "ball": 10,
+        "formatted": "10",
+        "count": 201
+      },
+      {
+        "ball": 11,
+        "formatted": "11",
+        "count": 215
+      },
+      {
+        "ball": 12,
+        "formatted": "12",
+        "count": 206
+      },
+      {
+        "ball": 13,
+        "formatted": "13",
+        "count": 213
+      },
+      {
+        "ball": 14,
+        "formatted": "14",
+        "count": 185
+      },
+      {
+        "ball": 15,
+        "formatted": "15",
+        "count": 229
+      },
+      {
+        "ball": 16,
+        "formatted": "16",
+        "count": 228
+      },
+      {
+        "ball": 17,
+        "formatted": "17",
+        "count": 216
+      },
+      {
+        "ball": 18,
+        "formatted": "18",
+        "count": 224
+      },
+      {
+        "ball": 19,
+        "formatted": "19",
+        "count": 223
+      },
+      {
+        "ball": 20,
+        "formatted": "20",
+        "count": 241
+      },
+      {
+        "ball": 21,
+        "formatted": "21",
+        "count": 233
+      },
+      {
+        "ball": 22,
+        "formatted": "22",
+        "count": 231
+      },
+      {
+        "ball": 23,
+        "formatted": "23",
+        "count": 227
+      },
+      {
+        "ball": 24,
+        "formatted": "24",
+        "count": 239
+      },
+      {
+        "ball": 25,
+        "formatted": "25",
+        "count": 214
+      },
+      {
+        "ball": 26,
+        "formatted": "26",
+        "count": 221
+      },
+      {
+        "ball": 27,
+        "formatted": "27",
+        "count": 219
+      },
+      {
+        "ball": 28,
+        "formatted": "28",
+        "count": 217
+      },
+      {
+        "ball": 29,
+        "formatted": "29",
+        "count": 188
+      },
+      {
+        "ball": 30,
+        "formatted": "30",
+        "count": 206
+      },
+      {
+        "ball": 31,
+        "formatted": "31",
+        "count": 212
+      },
+      {
+        "ball": 32,
+        "formatted": "32",
+        "count": 195
+      },
+      {
+        "ball": 33,
+        "formatted": "33",
+        "count": 239
+      },
+      {
+        "ball": 34,
+        "formatted": "34",
+        "count": 216
+      },
+      {
+        "ball": 35,
+        "formatted": "35",
+        "count": 236
+      },
+      {
+        "ball": 36,
+        "formatted": "36",
+        "count": 229
+      },
+      {
+        "ball": 37,
+        "formatted": "37",
+        "count": 237
+      },
+      {
+        "ball": 38,
+        "formatted": "38",
+        "count": 236
+      },
+      {
+        "ball": 39,
+        "formatted": "39",
+        "count": 205
+      },
+      {
+        "ball": 40,
+        "formatted": "40",
+        "count": 205
+      },
+      {
+        "ball": 41,
+        "formatted": "41",
+        "count": 223
+      },
+      {
+        "ball": 42,
+        "formatted": "42",
+        "count": 250
+      },
+      {
+        "ball": 43,
+        "formatted": "43",
+        "count": 211
+      },
+      {
+        "ball": 44,
+        "formatted": "44",
+        "count": 205
+      },
+      {
+        "ball": 45,
+        "formatted": "45",
+        "count": 221
+      }
+    ],
+    "revancha": [
+      {
+        "ball": 0,
+        "formatted": "00",
+        "count": 213
+      },
+      {
+        "ball": 1,
+        "formatted": "01",
+        "count": 245
+      },
+      {
+        "ball": 2,
+        "formatted": "02",
+        "count": 244
+      },
+      {
+        "ball": 3,
+        "formatted": "03",
+        "count": 198
+      },
+      {
+        "ball": 4,
+        "formatted": "04",
+        "count": 214
+      },
+      {
+        "ball": 5,
+        "formatted": "05",
+        "count": 195
+      },
+      {
+        "ball": 6,
+        "formatted": "06",
+        "count": 232
+      },
+      {
+        "ball": 7,
+        "formatted": "07",
+        "count": 235
+      },
+      {
+        "ball": 8,
+        "formatted": "08",
+        "count": 234
+      },
+      {
+        "ball": 9,
+        "formatted": "09",
+        "count": 234
+      },
+      {
+        "ball": 10,
+        "formatted": "10",
+        "count": 229
+      },
+      {
+        "ball": 11,
+        "formatted": "11",
+        "count": 227
+      },
+      {
+        "ball": 12,
+        "formatted": "12",
+        "count": 224
+      },
+      {
+        "ball": 13,
+        "formatted": "13",
+        "count": 196
+      },
+      {
+        "ball": 14,
+        "formatted": "14",
+        "count": 217
+      },
+      {
+        "ball": 15,
+        "formatted": "15",
+        "count": 221
+      },
+      {
+        "ball": 16,
+        "formatted": "16",
+        "count": 211
+      },
+      {
+        "ball": 17,
+        "formatted": "17",
+        "count": 217
+      },
+      {
+        "ball": 18,
+        "formatted": "18",
+        "count": 199
+      },
+      {
+        "ball": 19,
+        "formatted": "19",
+        "count": 226
+      },
+      {
+        "ball": 20,
+        "formatted": "20",
+        "count": 215
+      },
+      {
+        "ball": 21,
+        "formatted": "21",
+        "count": 205
+      },
+      {
+        "ball": 22,
+        "formatted": "22",
+        "count": 233
+      },
+      {
+        "ball": 23,
+        "formatted": "23",
+        "count": 234
+      },
+      {
+        "ball": 24,
+        "formatted": "24",
+        "count": 219
+      },
+      {
+        "ball": 25,
+        "formatted": "25",
+        "count": 216
+      },
+      {
+        "ball": 26,
+        "formatted": "26",
+        "count": 201
+      },
+      {
+        "ball": 27,
+        "formatted": "27",
+        "count": 204
+      },
+      {
+        "ball": 28,
+        "formatted": "28",
+        "count": 214
+      },
+      {
+        "ball": 29,
+        "formatted": "29",
+        "count": 222
+      },
+      {
+        "ball": 30,
+        "formatted": "30",
+        "count": 186
+      },
+      {
+        "ball": 31,
+        "formatted": "31",
+        "count": 219
+      },
+      {
+        "ball": 32,
+        "formatted": "32",
+        "count": 224
+      },
+      {
+        "ball": 33,
+        "formatted": "33",
+        "count": 205
+      },
+      {
+        "ball": 34,
+        "formatted": "34",
+        "count": 224
+      },
+      {
+        "ball": 35,
+        "formatted": "35",
+        "count": 224
+      },
+      {
+        "ball": 36,
+        "formatted": "36",
+        "count": 241
+      },
+      {
+        "ball": 37,
+        "formatted": "37",
+        "count": 251
+      },
+      {
+        "ball": 38,
+        "formatted": "38",
+        "count": 205
+      },
+      {
+        "ball": 39,
+        "formatted": "39",
+        "count": 205
+      },
+      {
+        "ball": 40,
+        "formatted": "40",
+        "count": 217
+      },
+      {
+        "ball": 41,
+        "formatted": "41",
+        "count": 215
+      },
+      {
+        "ball": 42,
+        "formatted": "42",
+        "count": 228
+      },
+      {
+        "ball": 43,
+        "formatted": "43",
+        "count": 243
+      },
+      {
+        "ball": 44,
+        "formatted": "44",
+        "count": 216
+      },
+      {
+        "ball": 45,
+        "formatted": "45",
+        "count": 221
+      }
+    ],
+    "siempre_sale": [
+      {
+        "ball": 0,
+        "formatted": "00",
+        "count": 226
+      },
+      {
+        "ball": 1,
+        "formatted": "01",
+        "count": 241
+      },
+      {
+        "ball": 2,
+        "formatted": "02",
+        "count": 238
+      },
+      {
+        "ball": 3,
+        "formatted": "03",
+        "count": 198
+      },
+      {
+        "ball": 4,
+        "formatted": "04",
+        "count": 206
+      },
+      {
+        "ball": 5,
+        "formatted": "05",
+        "count": 213
+      },
+      {
+        "ball": 6,
+        "formatted": "06",
+        "count": 215
+      },
+      {
+        "ball": 7,
+        "formatted": "07",
+        "count": 209
+      },
+      {
+        "ball": 8,
+        "formatted": "08",
+        "count": 226
+      },
+      {
+        "ball": 9,
+        "formatted": "09",
+        "count": 251
+      },
+      {
+        "ball": 10,
+        "formatted": "10",
+        "count": 253
+      },
+      {
+        "ball": 11,
+        "formatted": "11",
+        "count": 212
+      },
+      {
+        "ball": 12,
+        "formatted": "12",
+        "count": 205
+      },
+      {
+        "ball": 13,
+        "formatted": "13",
+        "count": 227
+      },
+      {
+        "ball": 14,
+        "formatted": "14",
+        "count": 233
+      },
+      {
+        "ball": 15,
+        "formatted": "15",
+        "count": 211
+      },
+      {
+        "ball": 16,
+        "formatted": "16",
+        "count": 203
+      },
+      {
+        "ball": 17,
+        "formatted": "17",
+        "count": 237
+      },
+      {
+        "ball": 18,
+        "formatted": "18",
+        "count": 205
+      },
+      {
+        "ball": 19,
+        "formatted": "19",
+        "count": 215
+      },
+      {
+        "ball": 20,
+        "formatted": "20",
+        "count": 218
+      },
+      {
+        "ball": 21,
+        "formatted": "21",
+        "count": 209
+      },
+      {
+        "ball": 22,
+        "formatted": "22",
+        "count": 246
+      },
+      {
+        "ball": 23,
+        "formatted": "23",
+        "count": 208
+      },
+      {
+        "ball": 24,
+        "formatted": "24",
+        "count": 225
+      },
+      {
+        "ball": 25,
+        "formatted": "25",
+        "count": 217
+      },
+      {
+        "ball": 26,
+        "formatted": "26",
+        "count": 219
+      },
+      {
+        "ball": 27,
+        "formatted": "27",
+        "count": 203
+      },
+      {
+        "ball": 28,
+        "formatted": "28",
+        "count": 229
+      },
+      {
+        "ball": 29,
+        "formatted": "29",
+        "count": 227
+      },
+      {
+        "ball": 30,
+        "formatted": "30",
+        "count": 211
+      },
+      {
+        "ball": 31,
+        "formatted": "31",
+        "count": 210
+      },
+      {
+        "ball": 32,
+        "formatted": "32",
+        "count": 230
+      },
+      {
+        "ball": 33,
+        "formatted": "33",
+        "count": 202
+      },
+      {
+        "ball": 34,
+        "formatted": "34",
+        "count": 223
+      },
+      {
+        "ball": 35,
+        "formatted": "35",
+        "count": 227
+      },
+      {
+        "ball": 36,
+        "formatted": "36",
+        "count": 239
+      },
+      {
+        "ball": 37,
+        "formatted": "37",
+        "count": 208
+      },
+      {
+        "ball": 38,
+        "formatted": "38",
+        "count": 207
+      },
+      {
+        "ball": 39,
+        "formatted": "39",
+        "count": 203
+      },
+      {
+        "ball": 40,
+        "formatted": "40",
+        "count": 224
+      },
+      {
+        "ball": 41,
+        "formatted": "41",
+        "count": 214
+      },
+      {
+        "ball": 42,
+        "formatted": "42",
+        "count": 212
+      },
+      {
+        "ball": 43,
+        "formatted": "43",
+        "count": 225
+      },
+      {
+        "ball": 44,
+        "formatted": "44",
+        "count": 207
+      },
+      {
+        "ball": 45,
+        "formatted": "45",
+        "count": 231
+      }
+    ]
+  },
+  "top10ByModality": {
+    "tradicional": [
+      {
+        "ball": 31,
+        "formatted": "31",
+        "count": 247
+      },
+      {
+        "ball": 10,
+        "formatted": "10",
+        "count": 242
+      },
+      {
+        "ball": 6,
+        "formatted": "06",
+        "count": 241
+      },
+      {
+        "ball": 2,
+        "formatted": "02",
+        "count": 238
+      },
+      {
+        "ball": 9,
+        "formatted": "09",
+        "count": 238
+      },
+      {
+        "ball": 0,
+        "formatted": "00",
+        "count": 237
+      },
+      {
+        "ball": 4,
+        "formatted": "04",
+        "count": 237
+      },
+      {
+        "ball": 39,
+        "formatted": "39",
+        "count": 237
+      },
+      {
+        "ball": 44,
+        "formatted": "44",
+        "count": 234
+      },
+      {
+        "ball": 5,
+        "formatted": "05",
+        "count": 233
+      }
+    ],
+    "la_segunda": [
+      {
+        "ball": 42,
+        "formatted": "42",
+        "count": 250
+      },
+      {
+        "ball": 20,
+        "formatted": "20",
+        "count": 241
+      },
+      {
+        "ball": 24,
+        "formatted": "24",
+        "count": 239
+      },
+      {
+        "ball": 33,
+        "formatted": "33",
+        "count": 239
+      },
+      {
+        "ball": 6,
+        "formatted": "06",
+        "count": 237
+      },
+      {
+        "ball": 37,
+        "formatted": "37",
+        "count": 237
+      },
+      {
+        "ball": 8,
+        "formatted": "08",
+        "count": 236
+      },
+      {
+        "ball": 35,
+        "formatted": "35",
+        "count": 236
+      },
+      {
+        "ball": 38,
+        "formatted": "38",
+        "count": 236
+      },
+      {
+        "ball": 2,
+        "formatted": "02",
+        "count": 233
+      }
+    ],
+    "revancha": [
+      {
+        "ball": 37,
+        "formatted": "37",
+        "count": 251
+      },
+      {
+        "ball": 1,
+        "formatted": "01",
+        "count": 245
+      },
+      {
+        "ball": 2,
+        "formatted": "02",
+        "count": 244
+      },
+      {
+        "ball": 43,
+        "formatted": "43",
+        "count": 243
+      },
+      {
+        "ball": 36,
+        "formatted": "36",
+        "count": 241
+      },
+      {
+        "ball": 7,
+        "formatted": "07",
+        "count": 235
+      },
+      {
+        "ball": 8,
+        "formatted": "08",
+        "count": 234
+      },
+      {
+        "ball": 9,
+        "formatted": "09",
+        "count": 234
+      },
+      {
+        "ball": 23,
+        "formatted": "23",
+        "count": 234
+      },
+      {
+        "ball": 22,
+        "formatted": "22",
+        "count": 233
+      }
+    ],
+    "siempre_sale": [
+      {
+        "ball": 10,
+        "formatted": "10",
+        "count": 253
+      },
+      {
+        "ball": 9,
+        "formatted": "09",
+        "count": 251
+      },
+      {
+        "ball": 22,
+        "formatted": "22",
+        "count": 246
+      },
+      {
+        "ball": 1,
+        "formatted": "01",
+        "count": 241
+      },
+      {
+        "ball": 36,
+        "formatted": "36",
+        "count": 239
+      },
+      {
+        "ball": 2,
+        "formatted": "02",
+        "count": 238
+      },
+      {
+        "ball": 17,
+        "formatted": "17",
+        "count": 237
+      },
+      {
+        "ball": 14,
+        "formatted": "14",
+        "count": 233
+      },
+      {
+        "ball": 45,
+        "formatted": "45",
+        "count": 231
+      },
+      {
+        "ball": 32,
+        "formatted": "32",
+        "count": 230
+      }
+    ]
+  },
+  "upstreamParity": {
+    "checked": true,
+    "totalDrawsMatches": true,
+    "drawIdSpanMatches": true,
+    "dateSpanMatches": true,
+    "yearlyMismatches": [],
+    "top10Mismatches": [],
+    "passed": true
+  },
+  "contrast": {
+    "totalRecordsChecked": 91,
+    "uniqueDrawsVerified": 89,
+    "yearsCovered": [
+      2010,
+      2011,
+      2012,
+      2013,
+      2014,
+      2015,
+      2016,
+      2017,
+      2018,
+      2019,
+      2020,
+      2021,
+      2022,
+      2023,
+      2024,
+      2025,
+      2026
+    ],
+    "officialEditorialDiscrepanciesDocumented": [
+      {
+        "drawId": 3399,
+        "date": "2026-08-12",
+        "description": "El extracto oficial firmado (Extracto_Sorteo_Q6_3399.pdf) y su multiconjunto de Premio Extra confirman Revancha [03, 07, 22, 24, 25, 42], en coincidencia exacta con quini6.csv; la gacetilla de prensa en loteriasantafe.gov.ar publicó erróneamente \"33\" por \"42\" (error editorial ya corregido en el documento oficial firmado).",
+        "signedExtractoUrl": "https://www.loteriasantafe.gov.ar/uploads/extractosdigitales/Extracto_Sorteo_Q6_3399.pdf",
+        "erroneousNoticeUrl": "https://www.loteriasantafe.gov.ar/quini-6-sigue-haciendo-millonarios-dos-apostadores-se-llevaron-mas-de-1-481-millones/"
+      }
+    ],
+    "byTier": {
+      "official_primary": {
+        "recordsChecked": 49,
+        "modalityComparisons": 194,
+        "premioExtraMultisetsChecked": 42,
+        "mismatches": 0
+      },
+      "official_partial": {
+        "recordsChecked": 5,
+        "modalityComparisons": 6,
+        "premioExtraMultisetsChecked": 0,
+        "mismatches": 0
+      },
+      "secondary_archive": {
+        "recordsChecked": 37,
+        "modalityComparisons": 148,
+        "premioExtraMultisetsChecked": 0,
+        "mismatches": 0
+      }
+    },
+    "totalModalityComparisons": 348,
+    "totalPremioExtraMultisetsChecked": 42,
+    "mismatches": []
+  }
+}
