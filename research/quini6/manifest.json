@@ -1,0 +1,143 @@
+{
+  "schemaVersion": "quini6-q0-manifest-v1.1.0",
+  "dataset": "quini6",
+  "game": "Quini 6 (Caja de Asistencia Social — Lotería de Santa Fe, Argentina)",
+  "retrievedAt": "2026-11-30",
+  "source": {
+    "name": "Observatorio de Sorteos — Archivo CSV histórico de Quini 6",
+    "csvUrl": "https://observatoriodesorteos.com.ar/data/quini6.csv",
+    "archivePageUrl": "https://observatoriodesorteos.com.ar/quini6/archivo/",
+    "statsPageUrl": "https://observatoriodesorteos.com.ar/quini6/",
+    "license": "CC BY 4.0",
+    "attribution": "Observatorio de Sorteos (observatoriodesorteos.com.ar)"
+  },
+  "rawArtifact": {
+    "path": "research/quini6/raw/quini6.csv",
+    "bytes": 416888,
+    "lines": 6733,
+    "header": "sorteo,fecha,modalidad,numero1,numero2,numero3,numero4,numero5,numero6",
+    "sha256": "d8fd4dd5cbb5a12f0f541f21f1e4a6a51d2a38e3d172bf28084ac0ed122034be",
+    "drawCount": 1683,
+    "drawIdSpan": {
+      "min": 1748,
+      "max": 3430
+    },
+    "dateSpan": {
+      "min": "2010-07-11",
+      "max": "2026-11-29"
+    }
+  },
+  "canonicalArtifacts": {
+    "normalizedDataset": "research/quini6/normalized/quini6-draws.json",
+    "contrastCorpus": "research/quini6/contrast/contrast-corpus.json",
+    "auditJson": "research/quini6/audit/q0-audit-report.json",
+    "auditMarkdown": "research/quini6/audit/Q0-AUDIT-REPORT.md"
+  },
+  "contrastCorpusMetadata": {
+    "path": "research/quini6/contrast/contrast-corpus.json",
+    "schemaVersion": "quini6-q0-contrast-v1.1.0",
+    "bytes": 201659,
+    "sha256": "0256af5077f479f00b44e2f890ea3d68c49c3b58a85b2651e25259429d603db9",
+    "recordCount": 91,
+    "uniqueDraws": 89,
+    "documentaryConflictCount": 1
+  },
+  "evidenceArtifacts": [
+    {
+      "id": "draw-3399-official-extract-text",
+      "path": "research/quini6/evidence/draw-3399-official-extract.txt",
+      "bytes": 1870,
+      "sha256": "bd1f033f48c0c0c137ec25abc0c9ea85f5d51c16df0fc64113192a5e80d8811c",
+      "sourceUrl": "https://www.loteriasantafe.gov.ar/uploads/extractosdigitales/Extracto_Sorteo_Q6_3399.pdf",
+      "archiveCaptureUrl": "https://web.archive.org/web/20261020103229id_/https://www.loteriasantafe.gov.ar/uploads/extractosdigitales/Extracto_Sorteo_Q6_3399.pdf",
+      "description": "Transcripción verbatim de la pág. 1/1 de Extracto_Sorteo_Q6_3399.pdf (Escribana Gabriela Carrivale y Autoridad María José Orecchia) con Revancha 03-07-22-24-25-42 y Premio Extra 18 bolillas."
+    },
+    {
+      "id": "draw-3399-official-press-errata",
+      "path": "research/quini6/evidence/draw-3399-official-press-errata.txt",
+      "bytes": 1293,
+      "sha256": "a57a170ce22ab7881a4b23fe6eed098f33ca93eddee1725eaecb6fe2bb86b30b",
+      "sourceUrl": "https://www.loteriasantafe.gov.ar/quini-6-sigue-haciendo-millonarios-dos-apostadores-se-llevaron-mas-de-1-481-millones/",
+      "archiveCaptureUrl": null,
+      "description": "Cuerpo textual verbatim de la gacetilla institucional WordPress publicada el 2026-08-13 que contiene la errata editorial REVANCHA 03 07 22 24 25 33."
+    }
+  ],
+  "upstreamParity": {
+    "archiveSourceUrl": "https://observatoriodesorteos.com.ar/quini6/archivo/",
+    "statsSourceUrl": "https://observatoriodesorteos.com.ar/quini6/",
+    "expectedTotalDraws": 1683,
+    "expectedMinDrawId": 1748,
+    "expectedMaxDrawId": 3430,
+    "expectedDateMin": "2010-07-11",
+    "expectedDateMax": "2026-11-29",
+    "yearlyBreakdown": [
+      { "year": 2010, "drawCount": 50, "minDrawId": 1748, "maxDrawId": 1797 },
+      { "year": 2011, "drawCount": 104, "minDrawId": 1798, "maxDrawId": 1901 },
+      { "year": 2012, "drawCount": 105, "minDrawId": 1902, "maxDrawId": 2006 },
+      { "year": 2013, "drawCount": 104, "minDrawId": 2007, "maxDrawId": 2110 },
+      { "year": 2014, "drawCount": 105, "minDrawId": 2111, "maxDrawId": 2215 },
+      { "year": 2015, "drawCount": 104, "minDrawId": 2216, "maxDrawId": 2319 },
+      { "year": 2016, "drawCount": 104, "minDrawId": 2320, "maxDrawId": 2423 },
+      { "year": 2017, "drawCount": 105, "minDrawId": 2424, "maxDrawId": 2528 },
+      { "year": 2018, "drawCount": 104, "minDrawId": 2529, "maxDrawId": 2632 },
+      { "year": 2019, "drawCount": 104, "minDrawId": 2633, "maxDrawId": 2736 },
+      { "year": 2020, "drawCount": 83, "minDrawId": 2737, "maxDrawId": 2819 },
+      { "year": 2021, "drawCount": 101, "minDrawId": 2820, "maxDrawId": 2920 },
+      { "year": 2022, "drawCount": 101, "minDrawId": 2921, "maxDrawId": 3021 },
+      { "year": 2023, "drawCount": 105, "minDrawId": 3022, "maxDrawId": 3126 },
+      { "year": 2024, "drawCount": 105, "minDrawId": 3127, "maxDrawId": 3231 },
+      { "year": 2025, "drawCount": 104, "minDrawId": 3232, "maxDrawId": 3335 },
+      { "year": 2026, "drawCount": 95, "minDrawId": 3336, "maxDrawId": 3430 }
+    ],
+    "top10ByModality": {
+      "tradicional": [
+        { "ball": 31, "count": 247 },
+        { "ball": 10, "count": 242 },
+        { "ball": 6, "count": 241 },
+        { "ball": 2, "count": 238 },
+        { "ball": 9, "count": 238 },
+        { "ball": 0, "count": 237 },
+        { "ball": 4, "count": 237 },
+        { "ball": 39, "count": 237 },
+        { "ball": 44, "count": 234 },
+        { "ball": 5, "count": 233 }
+      ],
+      "la_segunda": [
+        { "ball": 42, "count": 250 },
+        { "ball": 20, "count": 241 },
+        { "ball": 24, "count": 239 },
+        { "ball": 33, "count": 239 },
+        { "ball": 6, "count": 237 },
+        { "ball": 37, "count": 237 },
+        { "ball": 8, "count": 236 },
+        { "ball": 35, "count": 236 },
+        { "ball": 38, "count": 236 },
+        { "ball": 2, "count": 233 }
+      ],
+      "revancha": [
+        { "ball": 37, "count": 251 },
+        { "ball": 1, "count": 245 },
+        { "ball": 2, "count": 244 },
+        { "ball": 43, "count": 243 },
+        { "ball": 36, "count": 241 },
+        { "ball": 7, "count": 235 },
+        { "ball": 8, "count": 234 },
+        { "ball": 9, "count": 234 },
+        { "ball": 23, "count": 234 },
+        { "ball": 22, "count": 233 }
+      ],
+      "siempre_sale": [
+        { "ball": 10, "count": 253 },
+        { "ball": 9, "count": 251 },
+        { "ball": 22, "count": 246 },
+        { "ball": 1, "count": 241 },
+        { "ball": 36, "count": 239 },
+        { "ball": 2, "count": 238 },
+        { "ball": 17, "count": 237 },
+        { "ball": 14, "count": 233 },
+        { "ball": 45, "count": 231 },
+        { "ball": 32, "count": 230 }
+      ]
+    }
+  }
+}

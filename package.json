@@ -17,11 +17,12 @@
     "db:migrate": "node src/server/migrate.ts",
     "verify:forecast:prod": "node src/server/forecast-production-integration.ts",
     "preview": "vite preview",
-    "typecheck": "tsc -b && tsc -p tsconfig.audit.json --noEmit",
+    "typecheck": "tsc -b && tsc -p tsconfig.audit.json --noEmit && tsc -p tsconfig.research.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "seal": "npm run validate && node scripts/seal-records.mjs",
-    "validate": "node scripts/validate-archive.mjs"
+    "validate": "node scripts/validate-archive.mjs",
+    "research:quini6:q0": "node scripts/research/quini6/run-q0-audit.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
