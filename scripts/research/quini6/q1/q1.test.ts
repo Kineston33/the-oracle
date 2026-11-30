@@ -13,8 +13,14 @@ import {
   loadAndValidateQ0Dataset,
   validateNormalizedDatasetInMemory,
 } from './input-loader.ts';
-import { runQuini6Q1Audit } from './monte-carlo.ts';
-import { applyBenjaminiHochberg, applyHolmBonferroni, computeMonteCarloPValue } from './multiplicity.ts';
+import { buildGlobalPrimaryHolmSummary, runQuini6Q1Audit } from './monte-carlo.ts';
+import {
+  applyBenjaminiHochberg,
+  applyBenjaminiYekutieli,
+  applyHolmBonferroni,
+  computeByHarmonicFactor,
+  computeMonteCarloPValue,
+} from './multiplicity.ts';
 import {
   QUINI6_DRAW_SUM_VARIANCE,
   QUINI6_EXACT_HYPERGEOMETRIC_X2_MEAN,
@@ -45,7 +51,12 @@ import {
 } from './prng.ts';
 import { renderQ1ReportMarkdown } from './report.ts';
 import { formatQ1HelpText, parseQ1CliArgs, runQ1Pipeline } from './run-q1.ts';
-import type { ValidatedQ0Input } from './types.ts';
+import {
+  Q1_CANONICAL_MANIFEST_SHA256,
+  Q1_SAMPLING_ALGORITHM,
+  Q1_SCHEMA_VERSION,
+} from './types.ts';
+import type { ModalityQ1Result, ValidatedQ0Input } from './types.ts';
 
 const tempDirs: string[] = [];
 
@@ -127,6 +138,7 @@ function buildSyntheticValidatedInput(draws: NormalizedDraw[]): ValidatedQ0Input
       expectedNormalizedDatasetSha256: null,
       manifestPath: 'synthetic/manifest.json',
       manifestSha256: 'c'.repeat(64),
+      expectedManifestSha256: null,
       rawCsvPath: 'synthetic/quini6.csv',
       rawCsvSha256FromManifest: ds.sourceSha256,
       rawCsvSha256Observed: ds.sourceSha256,
@@ -310,13 +322,47 @@ describe('Quini 6 Q1 — Validación de entrada, hashes e integridad fail-closed
         normalizedDataset: 'research/quini6/normalized/quini6-draws.json',
       },
     };
-    await writeFile(path.join(researchDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+    const manifestText = JSON.stringify(manifest, null, 2);
+    const manifestSha = createHash('sha256').update(manifestText, 'utf8').digest('hex');
+    await writeFile(path.join(researchDir, 'manifest.json'), manifestText, 'utf8');
+
+    // Caso 0a: Manifiesto y dataset válidos con hashes inyectados -> carga exitosa con trazabilidad esperada y observada
+    const okLoaded = await loadAndValidateQ0Dataset({
+      repoRoot: tmpRoot,
+      expectedManifestSha256: manifestSha,
+      expectedNormalizedSha256: normSha,
+    });
+    expect(okLoaded.verification.manifestSha256).toBe(manifestSha);
+    expect(okLoaded.verification.expectedManifestSha256).toBe(manifestSha);
+
+    // Caso 0b: Manifiesto alterado por 1 byte -> aborta con manifest_sha256_mismatch y no crea informes Q1
+    await writeFile(path.join(researchDir, 'manifest.json'), `${manifestText} `, 'utf8');
+    await expect(
+      runQ1Pipeline({
+        repoRoot: tmpRoot,
+        replicates: 100,
+        expectedManifestSha256: manifestSha,
+        expectedNormalizedSha256: normSha,
+      }),
+    ).rejects.toThrow(/manifest_sha256_mismatch/);
+    expect(await readdir(researchDir)).not.toContain('q1');
+
+    // Caso 0c: Manifiesto con versión correcta ('quini6-q0-manifest-v1.1.0') pero hash no canónico (control por defecto sin override) -> aborta sin informes
+    await writeFile(path.join(researchDir, 'manifest.json'), manifestText, 'utf8');
+    await expect(
+      runQ1Pipeline({
+        repoRoot: tmpRoot,
+        replicates: 100,
+      }),
+    ).rejects.toThrow(/manifest_sha256_mismatch/);
+    expect(await readdir(researchDir)).not.toContain('q1');
 
     // Caso 1: Hash normalizado esperado incorrecto -> aborta y NO crea research/quini6/q1
     await expect(
       runQ1Pipeline({
         repoRoot: tmpRoot,
         replicates: 100,
+        expectedManifestSha256: manifestSha,
         expectedNormalizedSha256: 'f'.repeat(64),
       }),
     ).rejects.toThrow(/normalized_sha256_mismatch/);
@@ -327,6 +373,7 @@ describe('Quini 6 Q1 — Validación de entrada, hashes e integridad fail-closed
     await expect(
       loadAndValidateQ0Dataset({
         repoRoot: tmpRoot,
+        expectedManifestSha256: manifestSha,
         expectedNormalizedSha256: normSha,
       }),
     ).rejects.toThrow(/raw_csv_sha256_mismatch/);
@@ -342,6 +389,7 @@ describe('Quini 6 Q1 — Validación de entrada, hashes e integridad fail-closed
     await expect(
       loadAndValidateQ0Dataset({
         repoRoot: tmpRoot,
+        expectedManifestSha256: manifestSha,
         expectedNormalizedSha256: null,
       }),
     ).rejects.toThrow(/source_sha256_mismatch/);
@@ -395,33 +443,137 @@ describe('Quini 6 Q1 — PRNG determinista, muestreo sin reemplazo y multiplicid
       rejects += 1;
     });
     expect(val3).toBe(11);
+
+    // Nomenclatura exacta del muestreador (rechazo por módulo, nunca Lemire)
+    expect(Q1_SAMPLING_ALGORITHM).toBe('partial-fisher-yates-without-replacement-modulo-rejection-v1');
+    const meta = rngA.getMetadata();
+    expect(meta.samplingAlgorithm).toBe('partial-fisher-yates-without-replacement-modulo-rejection-v1');
+    expect(meta.samplingAlgorithm.toLowerCase()).not.toContain('lemire');
   });
 
-  it('aplica exactamente la corrección Monte Carlo plus-one, Holm-Bonferroni y Benjamini-Hochberg', () => {
+  it('aplica exactamente p_MC plus-one, incertidumbre binomial B/R sin pseudoconteo, Holm global 20 pruebas, BH y BY', () => {
+    const Z = 1.959963984540054;
+    const z2 = Z * Z;
+
+    // Límite B = 0: p_MC = 1/(R+1), exceedanceRate = 0, SE = 0, Wilson solo sobre 0/R (no 1/(R+1))
     const mcZero = computeMonteCarloPValue(0, 999);
     expect(mcZero.pValue).toBeCloseTo(1 / 1000, 12);
-    expect(mcZero.ci95[0]).toBeGreaterThan(0);
-    expect(mcZero.ci95[1]).toBeLessThan(1);
-    expect(mcZero.standardError).toBeCloseTo(Math.sqrt(0.001 * 0.999 / 1000), 12);
+    expect(mcZero.exceedanceRate).toBe(0);
+    expect(mcZero.standardError).toBe(0);
+    expect(mcZero.ci95[0]).toBe(0);
+    expect(mcZero.ci95[1]).toBeCloseTo(z2 / (999 + z2), 12);
+    expect(mcZero.ci95[1]).toBeLessThan(0.005);
 
+    // Límite B = R: p_MC = 1, exceedanceRate = 1, SE = 0, Wilson [R/(R+z^2), 1]
     const mcFull = computeMonteCarloPValue(5000, 5000);
     expect(mcFull.pValue).toBe(1);
-    expect(mcFull.ci95[1]).toBeLessThanOrEqual(1);
+    expect(mcFull.exceedanceRate).toBe(1);
+    expect(mcFull.standardError).toBe(0);
+    expect(mcFull.ci95[0]).toBeCloseTo(5000 / (5000 + z2), 12);
+    expect(mcFull.ci95[1]).toBe(1);
 
+    // Caso intermedio B = 125, R = 500: p_MC = 126/501, phat = 0.25, SE = sqrt(0.25*0.75/500)
+    const mcMid = computeMonteCarloPValue(125, 500);
+    expect(mcMid.pValue).toBeCloseTo(126 / 501, 12);
+    expect(mcMid.exceedanceRate).toBeCloseTo(0.25, 12);
+    expect(mcMid.standardError).toBeCloseTo(Math.sqrt((0.25 * 0.75) / 500), 12);
+    expect(mcMid.ci95[0]).toBeGreaterThan(0.2);
+    expect(mcMid.ci95[1]).toBeLessThan(0.3);
+
+    // Límite R = 1 (tanto B = 0 como B = 1), todos los valores dentro de [0, 1]
+    const mcR1B0 = computeMonteCarloPValue(0, 1);
+    expect(mcR1B0.pValue).toBeCloseTo(0.5, 12);
+    expect(mcR1B0.exceedanceRate).toBe(0);
+    expect(mcR1B0.standardError).toBe(0);
+    expect(mcR1B0.ci95[0]).toBe(0);
+    expect(mcR1B0.ci95[1]).toBeCloseTo(z2 / (1 + z2), 12);
+
+    const mcR1B1 = computeMonteCarloPValue(1, 1);
+    expect(mcR1B1.pValue).toBe(1);
+    expect(mcR1B1.exceedanceRate).toBe(1);
+    expect(mcR1B1.standardError).toBe(0);
+    expect(mcR1B1.ci95[0]).toBeCloseTo(1 / (1 + z2), 12);
+    expect(mcR1B1.ci95[1]).toBe(1);
+
+    // Holm, BH y BY en 4 pruebas
     const raw = [0.01, 0.04, 0.03, 0.005];
-    // Ordenados: 0.005 (*4=0.02), 0.01 (*3=0.03), 0.03 (*2=0.06), 0.04 (*1=0.04 -> max -> 0.06)
     const holm = applyHolmBonferroni(raw);
     expect(holm[3]).toBeCloseTo(0.02, 12);
     expect(holm[0]).toBeCloseTo(0.03, 12);
     expect(holm[2]).toBeCloseTo(0.06, 12);
     expect(holm[1]).toBeCloseTo(0.06, 12);
 
-    // BH: 0.005*(4/1)=0.02, 0.01*(4/2)=0.02, 0.03*(4/3)=0.04, 0.04*(4/4)=0.04
     const bh = applyBenjaminiHochberg(raw);
     expect(bh[3]).toBeCloseTo(0.02, 12);
     expect(bh[0]).toBeCloseTo(0.02, 12);
     expect(bh[2]).toBeCloseTo(0.04, 12);
     expect(bh[1]).toBeCloseTo(0.04, 12);
+
+    // BY con m=4: c(4) = 1 + 1/2 + 1/3 + 1/4 = 25/12
+    const c4 = computeByHarmonicFactor(4);
+    expect(c4).toBeCloseTo(25 / 12, 12);
+    const by = applyBenjaminiYekutieli(raw);
+    expect(by[3]).toBeCloseTo(0.02 * c4, 12);
+    expect(by[0]).toBeCloseTo(0.02 * c4, 12);
+    expect(by[2]).toBeCloseTo(0.04 * c4, 12);
+    expect(by[1]).toBeCloseTo(0.04 * c4, 12);
+    for (let i = 0; i < raw.length; i += 1) {
+      expect(by[i]).toBeGreaterThanOrEqual(bh[i] - 1e-12);
+      expect(by[i]).toBeLessThanOrEqual(1);
+      expect(by[i]).toBeGreaterThanOrEqual(0);
+    }
+
+    // Corrección global de Holm sobre los 20 contrastes primarios (5 familias × 4 modalidades)
+    const mkModStub = (pF1X2: number, pF1Z: number, pF2D: number, pF2Z: number, pF4: number) =>
+      ({
+        f1Marginal: {
+          pearsonX2: 10,
+          maxAbsZ: 1,
+          mcPearsonX2: { replicates: 1000, exceedances: 1, pValue: pF1X2, exceedanceRate: 0.001, standardError: 0, ci95: [0, 1], ciMethod: 'wilson_95' },
+          mcMaxAbsZ: { replicates: 1000, exceedances: 1, pValue: pF1Z, exceedanceRate: 0.001, standardError: 0, ci95: [0, 1], ciMethod: 'wilson_95' },
+        },
+        f2Pairs: {
+          pairDispersion: 100,
+          maxAbsZ: 1,
+          mcPairDispersion: { replicates: 1000, exceedances: 1, pValue: pF2D, exceedanceRate: 0.001, standardError: 0, ci95: [0, 1], ciMethod: 'wilson_95' },
+          mcMaxAbsZ: { replicates: 1000, exceedances: 1, pValue: pF2Z, exceedanceRate: 0.001, standardError: 0, ci95: [0, 1], ciMethod: 'wilson_95' },
+        },
+        f4Temporal: {
+          observedIntersectionSum: 50,
+          mcIntersectionSumTwoSided: { replicates: 1000, exceedances: 1, pValue: pF4, exceedanceRate: 0.001, standardError: 0, ci95: [0, 1], ciMethod: 'wilson_95' },
+        },
+      }) as unknown as ModalityQ1Result;
+
+    // Caso de frontera falsa-alarma parcial: p=0.01 en una única familia/modalidad
+    // Con ajuste parcial por 4 modalidades sería 4*0.01=0.04 <= 0.05; con Holm global de 20 es 20*0.01=0.20 > 0.05!
+    const globalSummary = buildGlobalPrimaryHolmSummary(
+      {
+        tradicional: mkModStub(0.5, 0.4, 0.3, 0.2, 0.6),
+        la_segunda: mkModStub(0.45, 0.35, 0.25, 0.01, 0.55),
+        revancha: mkModStub(0.7, 0.8, 0.9, 0.15, 0.65),
+        siempre_sale: mkModStub(0.75, 0.85, 0.95, 0.02, 0.68),
+      },
+      0.05,
+    );
+    expect(globalSummary.method).toBe('holm_bonferroni_global_20_primary_tests');
+    expect(globalSummary.totalPrimaryTests).toBe(20);
+    expect(globalSummary.anyPrimaryDeviationAfterHolm).toBe(false);
+
+    const all20 = globalSummary.families.flatMap((f) => f.entries);
+    expect(all20).toHaveLength(20);
+    // Verifica conservación de índices, ordenamiento y monotonicidad global de Holm
+    const sortedByRaw = [...all20].sort((a, b) => a.rawMcPValue - b.rawMcPValue);
+    expect(sortedByRaw[0].familyId).toBe('F2_max_abs_z');
+    expect(sortedByRaw[0].modality).toBe('la_segunda');
+    expect(sortedByRaw[0].globalHolmAdjustedPValue).toBeCloseTo(0.01 * 20, 12);
+    expect(sortedByRaw[0].significantAtAlpha).toBe(false);
+    expect(sortedByRaw[1].modality).toBe('siempre_sale');
+    expect(sortedByRaw[1].globalHolmAdjustedPValue).toBeCloseTo(0.02 * 19, 12);
+    for (let k = 1; k < sortedByRaw.length; k += 1) {
+      expect(sortedByRaw[k].globalHolmAdjustedPValue).toBeGreaterThanOrEqual(
+        sortedByRaw[k - 1].globalHolmAdjustedPValue - 1e-12,
+      );
+    }
   });
 });
 
@@ -462,8 +614,10 @@ describe('Quini 6 Q1 — Detección de desviaciones sintéticas, separación mod
     const f1X2Fam = report.primaryMultiplicity.families.find((f) => f.familyId === 'F1_pearson_x2')!;
     const f1Trad = f1X2Fam.entries.find((e) => e.modality === 'tradicional')!;
     const f1Otros = f1X2Fam.entries.filter((e) => e.modality !== 'tradicional');
+    expect(report.primaryMultiplicity.method).toBe('holm_bonferroni_global_20_primary_tests');
+    expect(report.primaryMultiplicity.totalPrimaryTests).toBe(20);
     expect(f1Trad.significantAtAlpha).toBe(true);
-    expect(f1Trad.holmAdjustedPValue).toBeLessThan(0.05);
+    expect(f1Trad.globalHolmAdjustedPValue).toBeLessThan(0.05);
     expect(f1Otros.every((e) => !e.significantAtAlpha)).toBe(true);
   });
 
@@ -546,6 +700,38 @@ describe('Quini 6 Q1 — Detección de desviaciones sintéticas, separación mod
     expect(report.modalityResults.revancha.f4Temporal.observedMeanIntersection).toBeGreaterThan(4.0);
   });
 
+  it('controla falsos positivos sobre los 20 contrastes globales aunque un ajuste parcial de 4 modalidades hubiera marcado significancia', () => {
+    const rng = new Xoshiro128StarStar('boundary-scan-7');
+    const draws: NormalizedDraw[] = [];
+    for (let i = 0; i < 120; i += 1) {
+      draws.push(
+        buildSyntheticDraw(5000 + i, isoDateOffset(i), {
+          tradicional: sampleDistinctWithoutReplacement(rng, 46, 6, 0),
+          la_segunda: sampleDistinctWithoutReplacement(rng, 46, 6, 0),
+          revancha: sampleDistinctWithoutReplacement(rng, 46, 6, 0),
+          siempre_sale: sampleDistinctWithoutReplacement(rng, 46, 6, 0),
+        }),
+      );
+    }
+
+    const report = runQuini6Q1Audit(buildSyntheticValidatedInput(draws), {
+      replicates: 500,
+      seed: 'boundary-seed-check',
+    });
+
+    const all20 = report.primaryMultiplicity.families.flatMap((f) => f.entries);
+    const minEntry = all20.reduce((a, b) => (a.rawMcPValue < b.rawMcPValue ? a : b));
+    expect(minEntry.rawMcPValue).toBeCloseTo(5 / 501, 12);
+    // Un ajuste parcial por familia (m=4) habría dado 4*(5/501) ≈ 0.0399 <= 0.05;
+    // el ajuste global de Holm (m=20) da 20*(5/501) ≈ 0.1996 > 0.05 y evita el falso positivo:
+    expect(4 * minEntry.rawMcPValue).toBeLessThanOrEqual(0.05);
+    expect(minEntry.globalHolmAdjustedPValue).toBeCloseTo(20 * minEntry.rawMcPValue, 12);
+    expect(minEntry.globalHolmAdjustedPValue).toBeGreaterThan(0.05);
+    expect(minEntry.significantAtAlpha).toBe(false);
+    expect(report.primaryMultiplicity.anyPrimaryDeviationAfterHolm).toBe(false);
+    expect(report.verdict).toBe('COMPATIBLE_CON_H0');
+  });
+
   it('devuelve INCONCLUSO si las réplicas o la muestra son insuficientes y rechaza recomendaciones predictivas', () => {
     const rng = new Xoshiro128StarStar('synthetic-small');
     const draws = Array.from({ length: 10 }, (_, i) =>
@@ -592,11 +778,15 @@ describe('Quini 6 Q1 — Detección de desviaciones sintéticas, separación mod
     expect(formatQ1HelpText()).toContain('por defecto: 5000');
     expect(() => parseQ1CliArgs(['--replicates=0'])).toThrow();
     expect(() => parseQ1CliArgs(['--unknown'])).toThrow();
+    expect(() => parseQ1CliArgs(['--skip-manifest-check'])).toThrow();
+    expect(() => parseQ1CliArgs(['--expected-manifest-sha256=any'])).toThrow();
 
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
     const validatedReal = await loadAndValidateQ0Dataset({ repoRoot });
     expect(validatedReal.verification.totalDraws).toBe(1683);
     expect(validatedReal.verification.drawIdSpan).toEqual({ min: 1748, max: 3430 });
+    expect(validatedReal.verification.manifestSha256).toBe(Q1_CANONICAL_MANIFEST_SHA256);
+    expect(validatedReal.verification.expectedManifestSha256).toBe(Q1_CANONICAL_MANIFEST_SHA256);
     expect(validatedReal.verification.rawCsvSha256Observed).toBe(
       'd8fd4dd5cbb5a12f0f541f21f1e4a6a51d2a38e3d172bf28084ac0ed122034be',
     );
@@ -604,22 +794,58 @@ describe('Quini 6 Q1 — Detección de desviaciones sintéticas, separación mod
       '87d7e2d2d34df8fed4acaa004971e544654d5796489f8ca5d202110aaf5359db',
     );
 
-    // Verifica que el reporte real Q1 persistido (5000 réplicas) concuerde exactamente y no contenga predicciones
-    const persistedJson = JSON.parse(
-      await readFile(path.join(repoRoot, 'research/quini6/q1/q1-report.json'), 'utf8'),
-    );
+    // Verifica que el reporte real Q1 persistido (v0.1.1, 5000 réplicas) concuerde exactamente y no contenga predicciones
+    const persistedRawJson = await readFile(path.join(repoRoot, 'research/quini6/q1/q1-report.json'), 'utf8');
+    const persistedMd = await readFile(path.join(repoRoot, 'research/quini6/q1/Q1-REPORT.md'), 'utf8');
+    const persistedJson = JSON.parse(persistedRawJson);
+    expect(persistedJson.schemaVersion).toBe(Q1_SCHEMA_VERSION);
+    expect(persistedJson.schemaVersion).toBe('quini6-q1-v0.1.1');
     expect(persistedJson.predictionGenerated).toBe(false);
     expect(persistedJson.numberRecommendationsGenerated).toBe(false);
     expect(persistedJson.simulationConfig.replicatesPerModality).toBe(5000);
     expect(persistedJson.simulationConfig.rootSeed).toBe('quini6-q1-v0.1.0');
+    expect(persistedJson.simulationConfig.samplingAlgorithm).toBe(
+      'partial-fisher-yates-without-replacement-modulo-rejection-v1',
+    );
     expect(persistedJson.simulationConfig.liveExternalHttpFetchesDuringRun).toBe(0);
+    expect(persistedRawJson.toLowerCase()).not.toContain('lemire');
+    expect(persistedMd.toLowerCase()).not.toContain('lemire');
+    expect(persistedMd).toContain('partial-fisher-yates-without-replacement-modulo-rejection-v1');
     expect(persistedJson.inputs.totalDraws).toBe(1683);
+    expect(persistedJson.inputs.manifestSha256).toBe(Q1_CANONICAL_MANIFEST_SHA256);
+    expect(persistedJson.inputs.expectedManifestSha256).toBe(Q1_CANONICAL_MANIFEST_SHA256);
     expect(persistedJson.inputs.normalizedDatasetSha256).toBe(
       validatedReal.verification.normalizedDatasetSha256,
     );
     expect(persistedJson.inputs.rawCsvSha256FromManifest).toBe(
       validatedReal.verification.rawCsvSha256FromManifest,
     );
+    expect(persistedJson.primaryMultiplicity.method).toBe('holm_bonferroni_global_20_primary_tests');
+    expect(persistedJson.primaryMultiplicity.totalPrimaryTests).toBe(20);
+    for (const fam of persistedJson.primaryMultiplicity.families) {
+      for (const entry of fam.entries) {
+        expect(typeof entry.globalHolmAdjustedPValue).toBe('number');
+        expect(entry.significantAtAlpha).toBe(entry.globalHolmAdjustedPValue <= 0.05);
+        expect(entry.mcEstimate.exceedanceRate).toBeCloseTo(
+          entry.mcEstimate.exceedances / entry.mcEstimate.replicates,
+          12,
+        );
+      }
+    }
+    // Verifica BH + sensibilidad BY en las 32 pruebas exploratorias F3
+    expect(persistedJson.secondaryExploratoryFdr.totalSecondaryTests).toBe(32);
+    expect(persistedJson.secondaryExploratoryFdr.exploratoryOnly).toBe(true);
+    expect(persistedJson.secondaryExploratoryFdr.byNormalizationConstantCm).toBeCloseTo(
+      computeByHarmonicFactor(32),
+      12,
+    );
+    for (const sec of persistedJson.secondaryExploratoryFdr.entries) {
+      expect(sec.exploratory).toBe(true);
+      expect(sec.byAdjustedQValue).toBeGreaterThanOrEqual(sec.bhAdjustedQValue - 1e-12);
+      expect(sec.significantAtFdrBy).toBe(sec.byAdjustedQValue <= 0.05);
+    }
+    expect(persistedMd).toContain('Benjamini-Hochberg (BH)');
+    expect(persistedMd).toContain('Benjamini-Yekutieli (BY');
     expect(persistedJson.verdict).toBe('COMPATIBLE_CON_H0');
 
     // Re-ejecuta pipeline determinista sobre dataset real con 150 réplicas para verificar reproducibilidad exacta con igual semilla

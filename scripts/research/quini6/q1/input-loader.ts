@@ -12,6 +12,7 @@ import {
 } from '../types.ts';
 import type { CanonicalModality, NormalizedDataset } from '../types.ts';
 import {
+  Q1_CANONICAL_MANIFEST_SHA256,
   Q1_CANONICAL_NORMALIZED_SHA256,
   Q1_EXPECTED_Q0_MANIFEST_VERSION,
   Q1_EXPECTED_Q0_SCHEMA_VERSION,
@@ -313,6 +314,7 @@ export interface LoadQ0InputOptions {
   repoRoot: string;
   manifestRelativePath?: string;
   normalizedRelativePath?: string;
+  expectedManifestSha256?: string | null;
   expectedNormalizedSha256?: string | null;
   verifyRawCsvHash?: boolean;
 }
@@ -329,6 +331,18 @@ export async function loadAndValidateQ0Dataset(
     );
   });
   const manifestSha256 = createHash('sha256').update(manifestBuf).digest('hex');
+
+  const expectedManifestSha =
+    options.expectedManifestSha256 === undefined
+      ? Q1_CANONICAL_MANIFEST_SHA256
+      : options.expectedManifestSha256;
+
+  if (expectedManifestSha !== null && manifestSha256 !== expectedManifestSha) {
+    throw new Q1InputValidationError(
+      'manifest_sha256_mismatch',
+      `El SHA-256 observado del manifiesto '${manifestRel}' (${manifestSha256}) no coincide con el canónico esperado (${expectedManifestSha}).`,
+    );
+  }
 
   let manifest: Q0ManifestShape;
   try {
@@ -447,6 +461,7 @@ export async function loadAndValidateQ0Dataset(
     expectedNormalizedDatasetSha256: expectedNormSha,
     manifestPath: manifestRel,
     manifestSha256,
+    expectedManifestSha256: expectedManifestSha,
     rawCsvPath: rawCsvRel,
     rawCsvSha256FromManifest: rawShaManifest,
     rawCsvSha256Observed,

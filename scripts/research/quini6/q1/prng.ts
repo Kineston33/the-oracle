@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { Q1_SAMPLING_ALGORITHM } from './types.ts';
 import type { PrngMetadata } from './types.ts';
 
 function rotl32(x: number, k: number): number {
@@ -123,7 +124,7 @@ export class Xoshiro128StarStar {
       algorithm: this.algorithm,
       version: this.version,
       seed: this.seed,
-      samplingAlgorithm: 'partial-fisher-yates-without-replacement-lemire-rejection-v1',
+      samplingAlgorithm: Q1_SAMPLING_ALGORITHM,
       moduloBiasFree: true,
       totalUint32Generated: this.totalUint32Generated,
       rejectionSamplingRetries: this.rejectionSamplingRetries,

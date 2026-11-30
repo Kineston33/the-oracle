@@ -1,6 +1,6 @@
 import type { CanonicalModality, NormalizedDataset } from '../types.ts';
 
-export const Q1_SCHEMA_VERSION = 'quini6-q1-v0.1.0';
+export const Q1_SCHEMA_VERSION = 'quini6-q1-v0.1.1';
 export const Q1_DEFAULT_SEED = 'quini6-q1-v0.1.0';
 export const Q1_DEFAULT_REPLICATES = 5000;
 export const Q1_DEFAULT_OUTPUT_DIR = 'research/quini6/q1';
@@ -10,8 +10,12 @@ export const Q1_MIN_CONCLUSIVE_REPLICATES = 500;
 export const Q1_MIN_CONCLUSIVE_DRAWS = 30;
 export const Q1_EXPECTED_Q0_SCHEMA_VERSION = 'quini6-q0-v1.1.0';
 export const Q1_EXPECTED_Q0_MANIFEST_VERSION = 'quini6-q0-manifest-v1.1.0';
+export const Q1_CANONICAL_MANIFEST_SHA256 =
+  'cc2eeb7460f088c5df725525fd94554f1a7c981cde830c650fafb1d07e5ad676';
 export const Q1_CANONICAL_NORMALIZED_SHA256 =
   '87d7e2d2d34df8fed4acaa004971e544654d5796489f8ca5d202110aaf5359db';
+export const Q1_SAMPLING_ALGORITHM =
+  'partial-fisher-yates-without-replacement-modulo-rejection-v1' as const;
 
 export type Q1Verdict = 'COMPATIBLE_CON_H0' | 'DESVIACION_DETECTADA' | 'INCONCLUSO';
 
@@ -19,7 +23,7 @@ export interface PrngMetadata {
   algorithm: 'xoshiro128**';
   version: 'xoshiro128**-splitmix32-sha256-v1';
   seed: string;
-  samplingAlgorithm: 'partial-fisher-yates-without-replacement-lemire-rejection-v1';
+  samplingAlgorithm: typeof Q1_SAMPLING_ALGORITHM;
   moduloBiasFree: true;
   totalUint32Generated: number;
   rejectionSamplingRetries: number;
@@ -62,6 +66,7 @@ export interface MonteCarloPValueEstimate {
   replicates: number;
   exceedances: number;
   pValue: number;
+  exceedanceRate: number;
   standardError: number;
   ci95: [number, number];
   ciMethod: 'wilson_95';
@@ -185,11 +190,12 @@ export interface ModalityQ1Result {
 }
 
 export interface HolmFamilyEntry {
+  familyId: PrimaryHolmFamilySummary['familyId'];
   modality: CanonicalModality;
   statisticName: string;
   observedValue: number;
   rawMcPValue: number;
-  holmAdjustedPValue: number;
+  globalHolmAdjustedPValue: number;
   significantAtAlpha: boolean;
   mcEstimate: MonteCarloPValueEstimate;
 }
@@ -212,6 +218,8 @@ export interface BhSecondaryEntry {
   rawMcPValue: number;
   bhAdjustedQValue: number;
   significantAtFdr: boolean;
+  byAdjustedQValue: number;
+  significantAtFdrBy: boolean;
   mcEstimate: MonteCarloPValueEstimate;
 }
 
@@ -219,8 +227,12 @@ export interface SecondaryBhFdrSummary {
   fdrQ: number;
   totalSecondaryTests: number;
   exploratoryOnly: true;
+  byNormalizationConstantCm: number;
+  bhAssumptionNote: string;
+  bySensitivityNote: string;
   entries: BhSecondaryEntry[];
   significantCountAfterBh: number;
+  significantCountAfterBy: number;
 }
 
 export interface Q1InputVerification {
@@ -231,6 +243,7 @@ export interface Q1InputVerification {
   expectedNormalizedDatasetSha256: string | null;
   manifestPath: string;
   manifestSha256: string;
+  expectedManifestSha256: string | null;
   rawCsvPath: string;
   rawCsvSha256FromManifest: string;
   rawCsvSha256Observed: string | null;
@@ -255,12 +268,13 @@ export interface Q1AuditReport {
   predictionGenerated: false;
   numberRecommendationsGenerated: false;
   scientificNotice: string;
+  reproducibilityNote: string;
   inputs: Q1InputVerification;
   nullModel: Quini6NullModelSpec;
   simulationConfig: {
     algorithm: 'xoshiro128**';
     version: 'xoshiro128**-splitmix32-sha256-v1';
-    samplingAlgorithm: 'partial-fisher-yates-without-replacement-lemire-rejection-v1';
+    samplingAlgorithm: typeof Q1_SAMPLING_ALGORITHM;
     rootSeed: string;
     replicatesPerModality: number;
     alpha: number;
@@ -269,7 +283,8 @@ export interface Q1AuditReport {
   };
   modalityResults: Record<CanonicalModality, ModalityQ1Result>;
   primaryMultiplicity: {
-    method: 'holm_bonferroni_across_4_modalities_per_primary_family';
+    method: 'holm_bonferroni_global_20_primary_tests';
+    totalPrimaryTests: number;
     families: PrimaryHolmFamilySummary[];
     anyPrimaryDeviationAfterHolm: boolean;
   };

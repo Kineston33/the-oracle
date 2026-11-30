@@ -69,6 +69,7 @@ export interface RunQ1PipelineOptions {
   replicates?: number;
   seed?: string;
   outputDir?: string;
+  expectedManifestSha256?: string | null;
   expectedNormalizedSha256?: string | null;
   verifyRawCsvHash?: boolean;
   generatedAt?: string;
@@ -89,6 +90,7 @@ export async function runQ1Pipeline(options?: RunQ1PipelineOptions): Promise<{
   // Fail-closed: load and validate hashes, schema, modalities, and bounds BEFORE running or writing any files.
   const validatedInput = await loadAndValidateQ0Dataset({
     repoRoot,
+    expectedManifestSha256: options?.expectedManifestSha256,
     expectedNormalizedSha256: options?.expectedNormalizedSha256,
     verifyRawCsvHash: options?.verifyRawCsvHash,
   });
@@ -127,7 +129,7 @@ if (isDirectExecution) {
       outputDir: cli.outputDir,
     });
     console.log(
-      `[Q1] Verdict: ${report.verdict} | draws=${report.inputs.totalDraws} | replicates=${report.simulationConfig.replicatesPerModality}/modality | seed=${report.simulationConfig.rootSeed} | primaryDeviations=${String(report.primaryMultiplicity.anyPrimaryDeviationAfterHolm)} | bhExploratorySig=${report.secondaryExploratoryFdr.significantCountAfterBh}/${report.secondaryExploratoryFdr.totalSecondaryTests} | predictionGenerated=${String(report.predictionGenerated)} | liveHttp=${report.simulationConfig.liveExternalHttpFetchesDuringRun}`,
+      `[Q1] Verdict: ${report.verdict} | schema=${report.schemaVersion} | draws=${report.inputs.totalDraws} | replicates=${report.simulationConfig.replicatesPerModality}/modality | seed=${report.simulationConfig.rootSeed} | primaryDeviations=${String(report.primaryMultiplicity.anyPrimaryDeviationAfterHolm)} | bhExploratorySig=${report.secondaryExploratoryFdr.significantCountAfterBh}/${report.secondaryExploratoryFdr.totalSecondaryTests} | byExploratorySig=${report.secondaryExploratoryFdr.significantCountAfterBy}/${report.secondaryExploratoryFdr.totalSecondaryTests} | predictionGenerated=${String(report.predictionGenerated)} | liveHttp=${report.simulationConfig.liveExternalHttpFetchesDuringRun}`,
     );
     console.log(`[Q1] Outputs written:\n  - ${jsonOutPath}\n  - ${mdOutPath}`);
   } catch (err) {

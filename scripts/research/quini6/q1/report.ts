@@ -27,6 +27,7 @@ export function renderQ1ReportMarkdown(report: Q1AuditReport): string {
   lines.push(`- **predictionGenerated:** \`${String(report.predictionGenerated)}\``);
   lines.push(`- **numberRecommendationsGenerated:** \`${String(report.numberRecommendationsGenerated)}\``);
   lines.push(`- **Aviso científico:** ${report.scientificNotice}`);
+  lines.push(`- **Reproducibilidad y cambio de versión (\`${report.schemaVersion}\`):** ${report.reproducibilityNote}`);
   lines.push('');
   lines.push(`> **Interpretación del veredicto (\`${report.verdict}\`):** ${report.verdictRationale}`);
   lines.push('');
@@ -36,8 +37,11 @@ export function renderQ1ReportMarkdown(report: Q1AuditReport): string {
   lines.push('## 1. Trazabilidad de Entradas y Garantía de Integridad');
   lines.push('');
   lines.push(`- **Dataset normalizado Q0:** \`${inp.normalizedDatasetPath}\``);
-  lines.push(`  - **SHA-256 dataset normalizado:** \`${inp.normalizedDatasetSha256}\``);
-  lines.push(`- **Manifiesto Q0:** \`${inp.manifestPath}\` (SHA-256: \`${inp.manifestSha256}\`)`);
+  lines.push(`  - **SHA-256 dataset observado:** \`${inp.normalizedDatasetSha256}\``);
+  lines.push(`  - **SHA-256 dataset canónico esperado:** \`${inp.expectedNormalizedDatasetSha256 ?? 'no especificado (test)'}\``);
+  lines.push(`- **Manifiesto Q0:** \`${inp.manifestPath}\``);
+  lines.push(`  - **SHA-256 manifiesto observado:** \`${inp.manifestSha256}\``);
+  lines.push(`  - **SHA-256 manifiesto canónico esperado:** \`${inp.expectedManifestSha256 ?? 'no especificado (test)'}\` (${inp.expectedManifestSha256 && inp.manifestSha256 === inp.expectedManifestSha256 ? 'verificado' : 'verificado según configuración'})`);
   lines.push(`- **CSV bruto original (referencia separada):** \`${inp.rawCsvPath}\``);
   lines.push(`  - **SHA-256 CSV según manifiesto:** \`${inp.rawCsvSha256FromManifest}\``);
   lines.push(
@@ -71,23 +75,23 @@ export function renderQ1ReportMarkdown(report: Q1AuditReport): string {
   lines.push('');
   lines.push(`- **PRNG:** \`${sim.algorithm}\` (\`${sim.version}\`)`);
   lines.push(`- **Semilla raíz:** \`${sim.rootSeed}\` (derivación independiente por modalidad \`\${seed}:\${modalidad}\` vía SHA-256 + SplitMix32)`);
-  lines.push(`- **Algoritmo de muestreo:** \`${sim.samplingAlgorithm}\` (Fisher-Yates parcial sin reemplazo + rechazo sin sesgo de módulo, sin \`Math.random()\`)`);
-  lines.push(`- **Réplicas por modalidad:** **${sim.replicatesPerModality.toLocaleString('en-US')}** (fórmula plus-one $p_{\\text{MC}} = (1 + B)/(R + 1)$, error estándar binomial e IC 95% de Wilson)`);
+  lines.push(`- **Algoritmo de muestreo:** \`${sim.samplingAlgorithm}\` (Fisher-Yates parcial sin reemplazo + rechazo de módulo mediante umbral \`2^32 mod bound\`, sin \`Math.random()\`)`);
+  lines.push(`- **Réplicas por modalidad:** **${sim.replicatesPerModality.toLocaleString('en-US')}** (valor p plus-one $p_{\\text{MC}} = (1 + B)/(R + 1)$; tasa de excedencia $B/R$, error estándar binomial $\\sqrt{\\hat{p}(1-\\hat{p})/R}$ e IC 95% de Wilson calculados exclusivamente sobre los $B$ éxitos reales en $R$ réplicas)`);
   lines.push(`- **Peticiones HTTP externas durante ejecución:** \`${sim.liveExternalHttpFetchesDuringRun}\``);
   lines.push('');
 
   lines.push('---');
   lines.push('');
-  lines.push('## 4. Pruebas Primarias y Corrección de Holm-Bonferroni ($\\alpha = ' + String(sim.alpha) + '$)');
+  lines.push(`## 4. Pruebas Primarias y Corrección Global de Holm-Bonferroni ($\\alpha = ${String(sim.alpha)}$, $m = ${report.primaryMultiplicity.totalPrimaryTests}$)`);
   lines.push('');
-  lines.push('Cada familia primaria aplica calibración Monte Carlo sin reemplazo (incluyendo calibración max-stat sobre 46 bolillas y 1.035 pares) y ajuste **Holm-Bonferroni** entre las **4 modalidades** ($m = 4$):');
+  lines.push(`Método declarado: \`${report.primaryMultiplicity.method}\`. Cada estadístico mantiene calibración Monte Carlo sin reemplazo (incluyendo calibración max-stat sobre 46 bolillas y 1.035 pares), pero el ajuste **Holm-Bonferroni se aplica globalmente sobre los ${report.primaryMultiplicity.totalPrimaryTests} contrastes primarios conjuntos (5 familias × 4 modalidades)** para controlar el error familiar del veredicto global. La tabla conserva la agrupación visual por familia:`);
   lines.push('');
-  lines.push('| Familia primaria | Modalidad | Estadístico obs. | Excedencias ($B$) | $p_{\\text{MC}}$ | $\\text{EE}_{\\text{MC}}$ | IC 95% (Wilson) | $p_{\\text{Holm}}$ | Signif. |');
-  lines.push('| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |');
+  lines.push('| Familia primaria | Modalidad | Estadístico obs. | Excedencias ($B/R$) | Tasa exc. ($B/R$) | $p_{\\text{MC}}$ (plus-one) | $\\text{EE}_{B/R}$ | IC 95% Wilson ($B/R$) | $p_{\\text{Holm, global (20)}}$ | Signif. |');
+  lines.push('| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |');
   for (const fam of report.primaryMultiplicity.families) {
     for (const e of fam.entries) {
       lines.push(
-        `| ${fam.familyId} | \`${e.modality}\` | ${fmtNum(e.observedValue, 4)} | ${e.mcEstimate.exceedances}/${e.mcEstimate.replicates} | ${fmtP(e.rawMcPValue)} | ${fmtP(e.mcEstimate.standardError)} | ${fmtCi(e.mcEstimate.ci95)} | ${fmtP(e.holmAdjustedPValue)} | ${e.significantAtAlpha ? 'SÍ' : 'NO'} |`,
+        `| ${fam.familyId} | \`${e.modality}\` | ${fmtNum(e.observedValue, 4)} | ${e.mcEstimate.exceedances}/${e.mcEstimate.replicates} | ${fmtP(e.mcEstimate.exceedanceRate)} | ${fmtP(e.rawMcPValue)} | ${fmtP(e.mcEstimate.standardError)} | ${fmtCi(e.mcEstimate.ci95)} | ${fmtP(e.globalHolmAdjustedPValue)} | ${e.significantAtAlpha ? 'SÍ' : 'NO'} |`,
       );
     }
   }
@@ -95,17 +99,19 @@ export function renderQ1ReportMarkdown(report: Q1AuditReport): string {
 
   lines.push('---');
   lines.push('');
-  lines.push('## 5. Pruebas Secundarias Exploratorias F3 (Control FDR Benjamini-Hochberg, $q = ' + String(sim.fdrQ) + '$)');
+  lines.push(`## 5. Pruebas Secundarias Exploratorias F3 (Control BH y Sensibilidad BY, $q = ${String(sim.fdrQ)}$)`);
   lines.push('');
   lines.push(
-    `Total de pruebas exploratorias sobre forma de las extracciones: **${report.secondaryExploratoryFdr.totalSecondaryTests}** (4 modalidades × 4 métricas × 2 aspectos). Significativas tras BH-FDR ($q \\le ${sim.fdrQ}$): **${report.secondaryExploratoryFdr.significantCountAfterBh}**. **Etiqueta obligatoria:** análisis estrictamente **exploratorios**, no confirmatorios.`,
+    `Total de pruebas exploratorias sobre forma de las extracciones: **${report.secondaryExploratoryFdr.totalSecondaryTests}** (4 modalidades × 4 métricas × 2 aspectos). **Etiqueta obligatoria:** análisis estrictamente **exploratorios**, nunca confirmatorios.`,
   );
+  lines.push(`- **Benjamini-Hochberg (BH):** ${report.secondaryExploratoryFdr.bhAssumptionNote} Significativas ($q_{\\text{BH}} \\le ${sim.fdrQ}$): **${report.secondaryExploratoryFdr.significantCountAfterBh}**.`);
+  lines.push(`- **Benjamini-Yekutieli (BY, $c(${report.secondaryExploratoryFdr.totalSecondaryTests}) = ${fmtNum(report.secondaryExploratoryFdr.byNormalizationConstantCm, 4)}$):** ${report.secondaryExploratoryFdr.bySensitivityNote} Significativas ($q_{\\text{BY}} \\le ${sim.fdrQ}$): **${report.secondaryExploratoryFdr.significantCountAfterBy}**.`);
   lines.push('');
-  lines.push('| Test exploratorio | Modalidad | Aspecto | Valor obs. | $p_{\\text{MC}}$ | $\\text{EE}_{\\text{MC}}$ | IC 95% | $q_{\\text{BH}}$ | FDR $\\le 0.05$ |');
-  lines.push('| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |');
+  lines.push('| Test exploratorio | Modalidad | Aspecto | Valor obs. | Tasa exc. ($B/R$) | $p_{\\text{MC}}$ (plus-one) | $\\text{EE}_{B/R}$ | IC 95% Wilson ($B/R$) | $q_{\\text{BH}}$ | BH $\\le 0.05$ | $q_{\\text{BY}}$ | BY $\\le 0.05$ |');
+  lines.push('| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |');
   for (const e of report.secondaryExploratoryFdr.entries) {
     lines.push(
-      `| \`${e.testId}\` | \`${e.modality}\` | ${e.aspect} | ${fmtNum(e.observedValue, 4)} | ${fmtP(e.rawMcPValue)} | ${fmtP(e.mcEstimate.standardError)} | ${fmtCi(e.mcEstimate.ci95)} | ${fmtP(e.bhAdjustedQValue)} | ${e.significantAtFdr ? 'SÍ (exploratorio)' : 'NO'} |`,
+      `| \`${e.testId}\` | \`${e.modality}\` | ${e.aspect} | ${fmtNum(e.observedValue, 4)} | ${fmtP(e.mcEstimate.exceedanceRate)} | ${fmtP(e.rawMcPValue)} | ${fmtP(e.mcEstimate.standardError)} | ${fmtCi(e.mcEstimate.ci95)} | ${fmtP(e.bhAdjustedQValue)} | ${e.significantAtFdr ? 'SÍ (expl.)' : 'NO'} | ${fmtP(e.byAdjustedQValue)} | ${e.significantAtFdrBy ? 'SÍ (expl.)' : 'NO'} |`,
     );
   }
   lines.push('');
