@@ -1,4 +1,5 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { auditProfiles, independentReference, oneSpecialClosedForm } from './spectral-audit-reference.ts';
 import { computeExactSequentialInclusionAndCovariance as calculate } from './spectral.ts';
 
@@ -36,7 +37,7 @@ for (const profile of auditProfiles) {
 }
 const md = `# Auditoría técnica: integración espectral Wallenius
 
-Auditoría independiente de la corrección posterior a v0.1.1; no sustituye ni regenera sus entregables ni modifica Q0/Q1/Q2. Ejecución reproducible desde la raíz, Node.js 22: \`node scripts/research/quini6/q2-null-robustness/run-spectral-audit.ts\` y \`npx vitest run scripts/research/quini6/q2-null-robustness/spectral-audit.test.ts\`. El runner solo escribe este archivo. Los resultados son deterministas sujetos a redondeo de la plataforma.
+Auditoría independiente de la corrección posterior a v0.1.1; no sustituye ni regenera sus entregables ni modifica Q0/Q1/Q2. Ejecución reproducible desde la raíz, Node.js 22.18 o posterior de la serie 22: \`npm run research:quini6:q2:spectral-audit\` y \`npx vitest run scripts/research/quini6/q2-null-robustness/spectral-audit.test.ts\`. El runner escribe un reporte nuevo en un directorio único bajo \`.arena-audit/\`. Los resultados son deterministas sujetos a redondeo de la plataforma.
 
 ## Derivación y límites de cola
 
@@ -72,5 +73,10 @@ ${lines.join('\n')}
 
 Los resultados muestran estabilidad bajo refinamiento, invariancia de escala y concordancia con referencias independientes para los casos probados; la mera suma igual a seis no es la evidencia decisiva. Los dos perfiles extremos no eran parte de los entregables históricos: no se extrapolan sus errores a los resultados anteriores. La comparación histórica cuantifica directamente el cambio de las cantidades espectrales, no revalida ni altera las simulaciones o conclusiones inferenciales de v0.1.1. Para diagnósticos reproducibles y casos de rechazo, ejecutar los tests indicados arriba.
 `;
-// This fixed, new path is deliberately separate from all historical reports.
-await writeFile('research/quini6/q2-null-robustness/SPECTRAL-INTEGRATION-AUDIT.md', md);
+// Each run gets a fresh ignored directory, never the historical report's path.
+const outputRoot = resolve('.arena-audit');
+await mkdir(outputRoot, { recursive: true });
+const outputDir = await mkdtemp(join(outputRoot, 'q2-spectral-audit-'));
+const outputPath = join(outputDir, 'SPECTRAL-INTEGRATION-AUDIT.md');
+await writeFile(outputPath, md, { flag: 'wx' });
+console.log(`Auditoría completada. Reporte nuevo: ${outputPath}`);
