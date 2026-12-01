@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "quini6-q2-calibration-preregistration-v0.2.0",
+  "status": "PROPOSED_AWAITING_FREEZE",
+  "baselineMainCommit": "a868019de9a60f37139932da8ac75978695a8529",
+  "scope": "SYNTHETIC_PROTOCOL_ONLY",
+  "rootSeed": "quini6-q2-calibration-v0.2.0",
+  "seedFormat": "root|stage|scenario|rep=NNNNNN|role",
+  "drawCount": 1683,
+  "minimumSideDraws": 250,
+  "maximumLag": 10,
+  "alpha": 0.05,
+  "contrastIds": [
+    "tradicional:A_marginal_break",
+    "la_segunda:A_marginal_break",
+    "revancha:A_marginal_break",
+    "siempre_sale:A_marginal_break",
+    "tradicional:B_temporal_dependence",
+    "la_segunda:B_temporal_dependence",
+    "revancha:B_temporal_dependence",
+    "siempre_sale:B_temporal_dependence"
+  ],
+  "primaryFwer": {
+    "scenarioIds": ["G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "P01", "P02", "P03", "P04"],
+    "candidateIds": ["P", "E", "C"],
+    "outerReplicates": 20000,
+    "innerReplicates": 9999,
+    "tailProbabilityPerCell": "0.05/36",
+    "maximumAcceptedUpperBound": 0.06,
+    "interpretation": "EMPIRICAL_TOLERANCE_NOT_EXACT_FWER_CONTROL"
+  },
+  "primaryPower": {
+    "scenarioIds": ["PA421", "PA842", "PA1262", "PAramp", "PBsticky"],
+    "candidateIds": ["P", "E", "C"],
+    "outerReplicates": 5000,
+    "innerReplicates": 9999,
+    "tailProbabilityPerCell": "0.05/15",
+    "minimumAcceptedLowerBound": 0.8
+  },
+  "feasibilityPilot": {
+    "stage": "pilot",
+    "outerReplicatesPerPrimaryFwerAndPowerDgpMethod": 20,
+    "innerReplicates": 199,
+    "maximumProjectedCpuHours": 30000,
+    "contingencyFactor": 1.5
+  },
+  "sensitivity": {
+    "stage": "sensitivity",
+    "outerReplicatesPerCell": 2000,
+    "overlappingBandwidths": [8, 16, 64],
+    "nonOverlappingBandwidths": [8, 16, 32, 64],
+    "innerReplicates": [1999, 19999],
+    "lagLengths": [32, 64],
+    "crossSeriesCoupling": [0, 1]
+  },
+  "selectionPriority": ["C", "P", "E"],
+  "historicalConfirmatoryRerun": false,
+  "calibrationImplemented": false,
+  "calibrationValidated": false,
+  "predictionGenerated": false,
+  "numberRecommendationsGenerated": false
+}
