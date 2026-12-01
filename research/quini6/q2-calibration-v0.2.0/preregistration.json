@@ -70,7 +70,24 @@
     "outerReplicatesPerPrimaryFwerAndPowerDgpMethod": 20,
     "innerReplicates": 199,
     "maximumProjectedCpuHours": 30000,
-    "contingencyFactor": 1.5
+    "contingencyFactor": 1.5,
+    "exploratory": true,
+    "priorHumanResourceAuthorizationRequired": true,
+    "primaryAuthorizationSeparate": true,
+    "allPrimaryScenarioMethodCellsMustBeComplete": true,
+    "calibrationValidityDemonstrated": false,
+    "primaryCostEstimateFormula": "1.5*((7949205000+254974500)*max_inner_cpu_seconds+(795000+25500)*max_outer_setup_cpu_seconds+actual_pilot_cpu_seconds+output_setup_cpu_seconds)/3600",
+    "requiredEvidence": [
+      "FROZEN_PROTOCOL_AND_HASHES_AND_RECORDED_IMPLEMENTATION",
+      "ALL_17_SCENARIOS_ALL_3_METHODS_20_OUTER_199_INNER_COMPLETE_WITH_TIMINGS",
+      "IMPLEMENTATION_INVARIANTS_AND_INDEPENDENT_SCIENTIFIC_REVIEW_PASS",
+      "COST_ESTIMATE_AT_OR_BELOW_30000_CPU_HOURS_INCLUDING_PILOT_DIAGNOSTICS_CONTINGENCY",
+      "AVAILABLE_CPU_MEMORY_AND_STORAGE",
+      "EXPLICIT_SEPARATE_HUMAN_PRIMARY_RESOURCE_AUTHORIZATION"
+    ],
+    "noAuthorizationStatus": "NOT_AUTHORIZED",
+    "infeasibleStatus": "INFEASIBLE_NOT_RUN",
+    "sensitivitySeparateBudgetAndAuthorization": true
   },
   "sensitivity": {
     "stage": "sensitivity",
@@ -164,6 +181,41 @@
     "primaryPilotDiagnosticInnerRounds": 8204382480,
     "sensitivityInnerRoundsSeparatelyAuthorized": 3455664000,
     "naivePrimaryPilotDiagnosticCpuHoursWithContingency": 37179.53,
-    "maximumPrimaryPilotDiagnosticCpuHours": 30000
-  }
+    "maximumPrimaryPilotDiagnosticCpuHours": 30000,
+    "primaryOuterSetupUnits": 795000,
+    "diagnosticOuterSetupUnits": 25500
+  },
+  "scientificObjective": {
+    "interpretation": "DELIBERATE_FALSIFICATION_BENCHMARK",
+    "scope": "FINITE_GRID_AND_EMPIRICAL_TOLERANCE_ONLY",
+    "completeGridRetained": true,
+    "knownCandidateLimitations": "P_E_C_EXPECTED_G07_SCORE_MISMATCH_G08_JUSTIFICATION_UNRESOLVED",
+    "likelihoodOfAnyCandidatePassingCompleteGrid": "NOT_ESTABLISHED",
+    "legitimatePotentiallyExpectedCompletedOutcome": "NO_METHOD_PROMOTED",
+    "incompleteInfeasibleUnauthorized": "NO_PROMOTION_NO_COMPLETED_BENCHMARK_CONCLUSION"
+  },
+  "candidateEligibility": {
+    "primaryEligible": [
+      "P",
+      "E",
+      "C"
+    ],
+    "eligibleOnlyAfter": "ALL_36_FWER_AND_15_POWER_CELLS_COMPLETE_VALID_AND_BOTH_GATES_PASS",
+    "exploratoryOnly": [
+      "D"
+    ],
+    "exploratoryPromotion": "NOT_ELIGIBLE_UNDER_THIS_PROTOCOL",
+    "expectedFailuresAreNotProofOfFwerFailure": true,
+    "noMethodPromotedRequires": "COMPLETE_VALID_PRIMARY_GRID_AND_NO_CANDIDATE_PASSING_BOTH_GATES"
+  },
+  "unresolvedAssumptions": [
+    "P_AND_C_B_EXCHANGEABILITY_G07_AND_G08",
+    "E_IID_MODEL_AND_APPROXIMATE_MANLY_FIT",
+    "G07_SCORE_COVARIANCE_MISMATCH_VERSUS_MAXIMUM_FWER",
+    "G08_EXCHANGEABILITY_AND_SCORE_DISTRIBUTION",
+    "D_MIXING_CLT_MULTIPLIER_CONSISTENCY_AND_G08",
+    "G07_JOINT_STATIONARY_INITIALIZATION",
+    "CHANGING_MEAN_TIME_CENTERED_B_REQUIRES_DIFFERENT_STATISTIC",
+    "PRIMARY_COMPUTATIONAL_FEASIBILITY"
+  ]
 }
