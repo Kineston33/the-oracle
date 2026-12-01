@@ -1,0 +1,221 @@
+{
+  "schemaVersion": "quini6-q2-calibration-preregistration-v0.2.0",
+  "status": "PROPOSED_AWAITING_FREEZE",
+  "baselineMainCommit": "a868019de9a60f37139932da8ac75978695a8529",
+  "scope": "SYNTHETIC_PROTOCOL_ONLY",
+  "rootSeed": "quini6-q2-calibration-v0.2.0",
+  "seedFormat": "root|stage|scenario|rep=NNNNNN|role",
+  "drawCount": 1683,
+  "minimumSideDraws": 250,
+  "maximumLag": 10,
+  "alpha": 0.05,
+  "contrastIds": [
+    "tradicional:A_marginal_break",
+    "la_segunda:A_marginal_break",
+    "revancha:A_marginal_break",
+    "siempre_sale:A_marginal_break",
+    "tradicional:B_temporal_dependence",
+    "la_segunda:B_temporal_dependence",
+    "revancha:B_temporal_dependence",
+    "siempre_sale:B_temporal_dependence"
+  ],
+  "primaryFwer": {
+    "scenarioIds": [
+      "G01",
+      "G02",
+      "G03",
+      "G04",
+      "G05",
+      "G06",
+      "G07",
+      "G08",
+      "P01",
+      "P02",
+      "P03",
+      "P04"
+    ],
+    "candidateIds": [
+      "P",
+      "E",
+      "C"
+    ],
+    "outerReplicates": 20000,
+    "innerReplicates": 9999,
+    "tailProbabilityPerCell": "0.05/36",
+    "maximumAcceptedUpperBound": 0.06,
+    "interpretation": "EMPIRICAL_TOLERANCE_NOT_EXACT_FWER_CONTROL",
+    "jointCoverage": "95_PERCENT_UPPER_AND_95_PERCENT_LOWER_SEPARATELY_NOT_95_PERCENT_JOINTLY"
+  },
+  "primaryPower": {
+    "scenarioIds": [
+      "PA421",
+      "PA842",
+      "PA1262",
+      "PAramp",
+      "PBsticky"
+    ],
+    "candidateIds": [
+      "P",
+      "E",
+      "C"
+    ],
+    "outerReplicates": 5000,
+    "innerReplicates": 9999,
+    "tailProbabilityPerCell": "0.05/15",
+    "minimumAcceptedLowerBound": 0.8,
+    "jointCoverage": "95_PERCENT_LOWER_SEPARATELY_90_PERCENT_WITH_FWER_UPPER_BY_UNION_BOUND"
+  },
+  "feasibilityPilot": {
+    "stage": "pilot",
+    "outerReplicatesPerPrimaryFwerAndPowerDgpMethod": 20,
+    "innerReplicates": 199,
+    "maximumProjectedCpuHours": 30000,
+    "contingencyFactor": 1.5,
+    "exploratory": true,
+    "priorHumanResourceAuthorizationRequired": true,
+    "primaryAuthorizationSeparate": true,
+    "allPrimaryScenarioMethodCellsMustBeComplete": true,
+    "calibrationValidityDemonstrated": false,
+    "primaryCostEstimateFormula": "1.5*((7949205000+254974500)*max_inner_cpu_seconds+(795000+25500)*max_outer_setup_cpu_seconds+actual_pilot_cpu_seconds+output_setup_cpu_seconds)/3600",
+    "requiredEvidence": [
+      "FROZEN_PROTOCOL_AND_HASHES_AND_RECORDED_IMPLEMENTATION",
+      "ALL_17_SCENARIOS_ALL_3_METHODS_20_OUTER_199_INNER_COMPLETE_WITH_TIMINGS",
+      "IMPLEMENTATION_INVARIANTS_AND_INDEPENDENT_SCIENTIFIC_REVIEW_PASS",
+      "COST_ESTIMATE_AT_OR_BELOW_30000_CPU_HOURS_INCLUDING_PILOT_DIAGNOSTICS_CONTINGENCY",
+      "AVAILABLE_CPU_MEMORY_AND_STORAGE",
+      "EXPLICIT_SEPARATE_HUMAN_PRIMARY_RESOURCE_AUTHORIZATION"
+    ],
+    "noAuthorizationStatus": "NOT_AUTHORIZED",
+    "infeasibleStatus": "INFEASIBLE_NOT_RUN",
+    "sensitivitySeparateBudgetAndAuthorization": true
+  },
+  "sensitivity": {
+    "stage": "sensitivity",
+    "outerReplicatesPerCell": 2000,
+    "overlappingBandwidths": [
+      8,
+      16,
+      64
+    ],
+    "nonOverlappingBandwidths": [
+      8,
+      16,
+      32,
+      64
+    ],
+    "innerReplicates": [
+      1999,
+      19999
+    ],
+    "lagLengths": [
+      32,
+      64
+    ],
+    "crossSeriesCoupling": [
+      0,
+      1
+    ],
+    "exploratoryDependentMultiplier": {
+      "candidateId": "D",
+      "scope": "EXPLORATORY_ONLY_NO_PROMOTION",
+      "scenarioIds": [
+        "G01",
+        "G02",
+        "G03",
+        "G04",
+        "G05",
+        "G06",
+        "G07",
+        "G08",
+        "P01",
+        "P02",
+        "P03",
+        "P04"
+      ],
+      "bandwidth": 32,
+      "outerReplicates": 2000,
+      "innerReplicates": 9999,
+      "assumptions": "CONSTANT_MEANS_STATIONARY_SHORT_MEMORY_SUITABLE_MIXING_CLT_NONDEGENERACY"
+    }
+  },
+  "selectionPriority": [
+    "C",
+    "P",
+    "E"
+  ],
+  "historicalConfirmatoryRerun": false,
+  "calibrationImplemented": false,
+  "calibrationValidated": false,
+  "predictionGenerated": false,
+  "numberRecommendationsGenerated": false,
+  "reviewCorrection": "PR32_BEFORE_FREEZE_CONSTANT_SIGNAL_MEANS_FOR_ORIGINAL_B",
+  "familyBNull": {
+    "originalB": "CONSTANT_ALL_50_SIGNAL_MEANS_AND_ZERO_SAME_SIGNAL_COVARIANCES_LAGS_1_TO_10",
+    "changingMeanZeroCovarianceTarget": "SEPARATE_UNTESTED_UNRESOLVED",
+    "changingMeanBRejection": "COMPOSITE_NULL_REJECTION_NOT_SERIAL_DEPENDENCE_EVIDENCE"
+  },
+  "trueNullSets": {
+    "G01": "A*,B*",
+    "G02": "A*,B*",
+    "G03": "A*,B*",
+    "G04": "A*,B*",
+    "G05": "A*,B*",
+    "G06": "A*,B*",
+    "G07": "A*,B*",
+    "G08": "A*,B*",
+    "P01": "A*,B1,B2,B3",
+    "P02": "A*,B3",
+    "P03": "A1,A2,A3,B1,B2,B3",
+    "P04": "A1,A2,A3,B3",
+    "PA421": "A1,A2,A3,B1,B2,B3",
+    "PA842": "A1,A2,A3,B1,B2,B3",
+    "PA1262": "A1,A2,A3,B1,B2,B3",
+    "PAramp": "A1,A2,A3,B1,B2,B3",
+    "PBsticky": "A*,B1,B2,B3"
+  },
+  "workload": {
+    "primaryFwerInnerRounds": 7199280000,
+    "primaryPowerInnerRounds": 749925000,
+    "repeatedMcDiagnosticInnerRounds": 254974500,
+    "pilotInnerRounds": 202980,
+    "primaryPilotDiagnosticInnerRounds": 8204382480,
+    "sensitivityInnerRoundsSeparatelyAuthorized": 3455664000,
+    "naivePrimaryPilotDiagnosticCpuHoursWithContingency": 37179.53,
+    "maximumPrimaryPilotDiagnosticCpuHours": 30000,
+    "primaryOuterSetupUnits": 795000,
+    "diagnosticOuterSetupUnits": 25500
+  },
+  "scientificObjective": {
+    "interpretation": "DELIBERATE_FALSIFICATION_BENCHMARK",
+    "scope": "FINITE_GRID_AND_EMPIRICAL_TOLERANCE_ONLY",
+    "completeGridRetained": true,
+    "knownCandidateLimitations": "P_E_C_EXPECTED_G07_SCORE_MISMATCH_G08_JUSTIFICATION_UNRESOLVED",
+    "likelihoodOfAnyCandidatePassingCompleteGrid": "NOT_ESTABLISHED",
+    "legitimatePotentiallyExpectedCompletedOutcome": "NO_METHOD_PROMOTED",
+    "incompleteInfeasibleUnauthorized": "NO_PROMOTION_NO_COMPLETED_BENCHMARK_CONCLUSION"
+  },
+  "candidateEligibility": {
+    "primaryEligible": [
+      "P",
+      "E",
+      "C"
+    ],
+    "eligibleOnlyAfter": "ALL_36_FWER_AND_15_POWER_CELLS_COMPLETE_VALID_AND_BOTH_GATES_PASS",
+    "exploratoryOnly": [
+      "D"
+    ],
+    "exploratoryPromotion": "NOT_ELIGIBLE_UNDER_THIS_PROTOCOL",
+    "expectedFailuresAreNotProofOfFwerFailure": true,
+    "noMethodPromotedRequires": "COMPLETE_VALID_PRIMARY_GRID_AND_NO_CANDIDATE_PASSING_BOTH_GATES"
+  },
+  "unresolvedAssumptions": [
+    "P_AND_C_B_EXCHANGEABILITY_G07_AND_G08",
+    "E_IID_MODEL_AND_APPROXIMATE_MANLY_FIT",
+    "G07_SCORE_COVARIANCE_MISMATCH_VERSUS_MAXIMUM_FWER",
+    "G08_EXCHANGEABILITY_AND_SCORE_DISTRIBUTION",
+    "D_MIXING_CLT_MULTIPLIER_CONSISTENCY_AND_G08",
+    "G07_JOINT_STATIONARY_INITIALIZATION",
+    "CHANGING_MEAN_TIME_CENTERED_B_REQUIRES_DIFFERENT_STATISTIC",
+    "PRIMARY_COMPUTATIONAL_FEASIBILITY"
+  ]
+}
