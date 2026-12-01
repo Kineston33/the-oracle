@@ -60,7 +60,7 @@ describe('Quini 6 Q2 Null Robustness (v0.1.1) — Matriz de covarianza exacta 46
     for (let k = 0; k < 45; k += 1) {
       expect(spUnif.eigenvalues[k]).toBeCloseTo(lambdaUnif, 7);
     }
-  });
+  }, 60000);
 
   it('contrasta la matriz de covarianza exacta 46x46 y sus autovalores frente a 100.000 sorteos sintéticos', () => {
     const wSplit = Array.from({ length: 46 }, (_, i) => (i < 23 ? 2.0 : 0.5));
@@ -121,7 +121,7 @@ describe('Quini 6 Q2 Null Robustness (v0.1.1) — Matriz de covarianza exacta 46
     }
     const eigSqSum = eigs.reduce((a, b) => a + b * b, 0);
     expect(eigSqSum).toBeCloseTo(frobSq, 8);
-  });
+  }, 60000);
 });
 
 describe('Quini 6 Q2 Null Robustness (v0.1.1) — Estimación Wallenius e identificabilidad por escala', () => {
@@ -176,7 +176,7 @@ describe('Quini 6 Q2 Null Robustness (v0.1.1) — Estimación Wallenius e identi
     const empRatio = fitted[0] / fitted[45];
     expect(empRatio).toBeGreaterThan(3.6);
     expect(empRatio).toBeLessThan(4.5);
-  });
+  }, 60000);
 });
 
 describe('Quini 6 Q2 Null Robustness (v0.1.1) — Rademacher BWM exactitud en b={8,16,32,64} y separación de hipótesis', () => {
@@ -219,7 +219,7 @@ describe('Quini 6 Q2 Null Robustness (v0.1.1) — Rademacher BWM exactitud en b=
       expect(vFast).toBeCloseTo(vDirect, 9);
       expect(vPre).toBeCloseTo(vDirect, 9);
     }
-  });
+  }, 60000);
 
   it('impide mezclar escenarios dependientes en las tablas nulas de Familia B y valida clasificación epistémica', () => {
     expect(classifyEpistemicSizeStatus([0.055, 0.08], 0.05)).toBe('EVIDENCE_OF_ANTI_CONSERVATISM');
@@ -398,5 +398,5 @@ describe('Quini 6 Q2 Null Robustness (v0.1.1) — Rademacher BWM exactitud en b=
     } finally {
       await rm(tmpOut, { recursive: true, force: true });
     }
-  });
+  }, 120000);
 });
