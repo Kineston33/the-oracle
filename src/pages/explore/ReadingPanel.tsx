@@ -33,9 +33,8 @@ interface ReadingPanelProps {
 }
 
 /**
- * The demonstration reading. Everything here is derived from the user's own
- * text by the local parser in `lib/question.ts`: no model, no API, no invented
- * probability. The panel is explicit about that in three separate places.
+ * The lexical reading is local and never estimates a probability. The separate
+ * canonical lookup may query the server and falls back to local resolution.
  */
 export function ReadingPanel({ reading, onSave, saved, onReset }: ReadingPanelProps) {
   const draft = useMemo(
@@ -47,7 +46,7 @@ export function ReadingPanel({ reading, onSave, saved, onReset }: ReadingPanelPr
     [reading],
   );
   const [canonicalResolution, setCanonicalResolution] =
-    useState<CanonicalQuestionResolution | null>(null);
+    useState<(CanonicalQuestionResolution & { source: 'ledger-api' | 'local-fallback' }) | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -75,7 +74,7 @@ export function ReadingPanel({ reading, onSave, saved, onReset }: ReadingPanelPr
             Demonstration reading
           </p>
           <Badge tone="gold" mono>
-            No forecast produced
+            No forecast produced by this reading
           </Badge>
         </div>
         <h2 id="reading-heading" className={styles.heading} tabIndex={-1}>
@@ -165,7 +164,7 @@ export function ReadingPanel({ reading, onSave, saved, onReset }: ReadingPanelPr
           <div className={styles.sectionHead}>
             <h3 id="canonical-identity-title" className={styles.sectionTitle}>
               <Fingerprint size={14} aria-hidden="true" />
-              Canonical proposition identity &amp; abstention gate
+              Deterministic identity &amp; publication gate
             </h3>
             <span className={styles.sectionHint}>
               {canonicalResolution.identityComplete
@@ -175,6 +174,10 @@ export function ReadingPanel({ reading, onSave, saved, onReset }: ReadingPanelPr
           </div>
 
           <div className={styles.draft}>
+            <p className={styles.draftNote}>
+              {canonicalResolution.source === 'ledger-api' ? 'Resolved via the server archive.' : 'Local fallback; the server archive could not be checked.'}{' '}
+              This publication gate is separate from the forecast result.
+            </p>
             <p className={styles.draftNote}>
               <strong>Identity digest (<code>oracle.identity/1</code>):</strong>{' '}
               <code className="mono" title={canonicalResolution.identityDigest}>
@@ -194,7 +197,9 @@ export function ReadingPanel({ reading, onSave, saved, onReset }: ReadingPanelPr
               >
                 {canonicalResolution.autonomousDecision === 'deduplicated-official'
                   ? 'DEDUPLICATED TO EXISTING OFFICIAL RECORD'
-                  : 'ABSTAIN — INSUFFICIENT SPECIFICATION / EVIDENCE'}
+                  : canonicalResolution.autonomousDecision === 'eligible-for-publication'
+                    ? 'ELIGIBLE FOR PUBLICATION'
+                    : 'PUBLICATION GATE ABSTAINS'}
               </Badge>
             </p>
 
@@ -215,8 +220,8 @@ export function ReadingPanel({ reading, onSave, saved, onReset }: ReadingPanelPr
                 <code className="mono">
                   {canonicalResolution.unresolvedComponents.join(', ')}
                 </code>
-                . THE ORACLE abstains whenever any of the seven proposition components
-                cannot be bound without guessing.
+                . The publication gate cannot resolve these components without further specification;
+                this is not a forecast result.
               </p>
             ) : (
               <p className={styles.draftNote}>

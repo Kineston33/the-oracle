@@ -9,6 +9,7 @@ interface QuestionComposerProps {
   initialValue?: string;
   /** Called instead of navigating, when the host wants to own submission. */
   onSubmit?: (question: string) => void;
+  onChange?: (question: string) => void;
   autoFocus?: boolean;
   variant?: 'hero' | 'page';
   id?: string;
@@ -20,6 +21,7 @@ const MIN_LENGTH = 12;
 export function QuestionComposer({
   initialValue = '',
   onSubmit,
+  onChange,
   autoFocus = false,
   variant = 'hero',
   id,
@@ -68,7 +70,9 @@ export function QuestionComposer({
   };
 
   const handleChange = (next: string) => {
-    setValue(next.slice(0, MAX_LENGTH));
+    const trimmedToLimit = next.slice(0, MAX_LENGTH);
+    setValue(trimmedToLimit);
+    onChange?.(trimmedToLimit);
     if (error) setError(null);
   };
 
@@ -128,7 +132,7 @@ export function QuestionComposer({
               </>
             ) : (
               <span className={styles.helperText}>
-                Questions are read locally. Nothing leaves your browser.
+                Wording is analysed locally; Explore may also check the archive on the server.
               </span>
             )}
           </p>
