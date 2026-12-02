@@ -1,6 +1,10 @@
 name: Explore Forecast Focused CI
 
 on:
+  push:
+    branches:
+      - main
+      - 'arena/**'
   pull_request:
     branches:
       - main
@@ -29,10 +33,13 @@ jobs:
       - name: Run focused frontend and forecast client tests
         run: npx vitest run src/pages/explore/ForecastIntegration.test.tsx src/lib/forecast-client.test.ts src/lib/question.test.ts
 
+      - name: Typecheck application, server, and audit configs
+        run: npx tsc -b && npx tsc -p tsconfig.audit.json --noEmit
+
       - name: Build application and server
         run: npm run build
 
       - name: State verification scope
         if: always()
         run: |
-          echo 'This focused check does not run research tests or replace the full PostgreSQL CI.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'This focused check does not run research or PostgreSQL integration tests; database migration tests require separate manual authorization.' >> "$GITHUB_STEP_SUMMARY"

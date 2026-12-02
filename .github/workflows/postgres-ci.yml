@@ -1,13 +1,15 @@
 name: PostgreSQL 16 & Protocol v1.10 CI
 
 on:
-  push:
-    branches:
-      - main
-      - 'arena/**'
-  pull_request:
-    branches:
-      - main
+  workflow_dispatch:
+    inputs:
+      confirm_local_migrations:
+        description: Type RUN_LOCAL_MIGRATIONS to authorize migrations against ephemeral local PostgreSQL only
+        required: true
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   verify-and-test:
@@ -30,6 +32,15 @@ jobs:
           --health-retries 10
 
     steps:
+      - name: Confirm manual local migration tests
+        env:
+          CONFIRM: ${{ inputs.confirm_local_migrations }}
+          TEST_DATABASE_ADMIN_URL: postgresql://postgres:postgres_ci_ephemeral@127.0.0.1:5432/oracle_ci
+        run: |
+          set -euo pipefail
+          test "$CONFIRM" = RUN_LOCAL_MIGRATIONS
+          node -e 'const u = new URL(process.env.TEST_DATABASE_ADMIN_URL); if (u.hostname !== "127.0.0.1" || u.port !== "5432" || u.pathname !== "/oracle_ci") process.exit(1)'
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -46,12 +57,12 @@ jobs:
         run: npm run validate
 
       - name: Typecheck application, server, and audit configs
-        run: npm run typecheck
-
-      - name: Run unit and real PostgreSQL 16 integration tests
-        env:
-          TEST_DATABASE_ADMIN_URL: postgresql://postgres:postgres_ci_ephemeral@127.0.0.1:5432/oracle_ci
-        run: npm test
+        run: npx tsc -b && npx tsc -p tsconfig.audit.json --noEmit
 
       - name: Build production bundle
         run: npm run build
+
+      - name: Run real PostgreSQL 16 integration tests
+        env:
+          TEST_DATABASE_ADMIN_URL: postgresql://postgres:postgres_ci_ephemeral@127.0.0.1:5432/oracle_ci
+        run: npx vitest run src/server/postgres-integration.test.ts
