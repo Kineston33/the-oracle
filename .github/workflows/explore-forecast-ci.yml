@@ -1,0 +1,45 @@
+name: Explore Forecast Focused CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  explore-forecast:
+    name: Explore Forecast focused tests and build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run focused frontend and forecast client tests
+        run: npx vitest run src/pages/explore/ForecastIntegration.test.tsx src/lib/forecast-client.test.ts src/lib/question.test.ts
+
+      - name: Typecheck application, server, and audit configs
+        run: npx tsc -b && npx tsc -p tsconfig.audit.json --noEmit
+
+      - name: Build application and server
+        run: npm run build
+
+      - name: State verification scope
+        if: always()
+        run: |
+          echo 'This focused check does not run research or PostgreSQL integration tests; database migration tests require separate manual authorization.' >> "$GITHUB_STEP_SUMMARY"

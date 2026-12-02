@@ -1,0 +1,52 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1.1rem;
+  padding: clamp(1.25rem, 2.8vw, 2.1rem);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-xl);
+  background: linear-gradient(170deg, rgba(120, 107, 255, 0.08), transparent 50%), rgba(9, 10, 20, 0.72);
+  box-shadow: var(--shadow-lg);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.head { display: flex; flex-direction: column; gap: 0.5rem; }
+.head h2, .resultTitle {
+  font-family: var(--font-display);
+  font-size: clamp(1.55rem, 2.8vw, 2.15rem);
+  font-weight: 400;
+  line-height: 1.15;
+  color: var(--text-primary);
+}
+.head p:last-child { max-width: 68ch; }
+.progress, .result, .retry { display: flex; flex-direction: column; gap: 0.9rem; }
+.result { width: 100%; }
+.resultHead { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.65rem; }
+.question { color: var(--text-primary); }
+.distribution { display: grid; gap: 0.5rem; }
+.outcome {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-sm);
+  background: rgba(255, 255, 255, 0.025);
+}
+.outcome strong { color: var(--text-primary); font-family: var(--font-mono); }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 0.7rem; }
+.facts dt { color: var(--text-quaternary); font-family: var(--font-mono); font-size: var(--fs-micro); text-transform: uppercase; letter-spacing: 0.08em; }
+.facts dd { margin: 0; }
+.details { padding-top: 0.8rem; border-top: 1px solid var(--line-1); }
+.details summary { color: var(--text-primary); cursor: pointer; font-weight: 600; }
+.details p, .details ul { margin-top: 0.5rem; }
+.details a { color: var(--violet-bright); text-decoration: underline; }
+.list { padding-left: 1.2rem; list-style: disc; }
+.list li + li { margin-top: 0.25rem; }
+.notice { color: var(--text-tertiary); font-size: var(--fs-xs); }
+.retry { align-items: flex-start; margin-top: 0.8rem; }

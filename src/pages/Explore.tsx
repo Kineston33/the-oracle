@@ -12,6 +12,7 @@ import { QuestionComposer } from '@/components/explore/QuestionComposer';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Callout } from '@/components/ui/Callout';
 import { ReadingPanel } from './explore/ReadingPanel';
+import { ForecastPanel } from './explore/ForecastPanel';
 import styles from './Explore.module.css';
 
 /** Visible pause so the reading never feels instant or magical. */
@@ -29,6 +30,7 @@ export function Explore() {
   const [submitted, setSubmitted] = useState(arriving ? initialQuestion : '');
   const [sphereState, setSphereState] = useState<SphereState>(arriving ? 'thinking' : 'idle');
   const [thinking, setThinking] = useState(arriving);
+  const [editing, setEditing] = useState(false);
   const [drafts, setDrafts] = useState<LocalDraft[]>([]);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [storage] = useState(() => checkStorage());
@@ -58,6 +60,7 @@ export function Explore() {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     submittedRef.current = question;
     setSubmitted(question);
+    setEditing(false);
     setThinking(true);
     setSphereState('thinking');
     timerRef.current = window.setTimeout(() => {
@@ -91,7 +94,11 @@ export function Explore() {
   };
 
   const onReset = () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = null;
+    submittedRef.current = '';
     setSubmitted('');
+    setEditing(false);
     setSavedId(null);
     setSphereState('idle');
     setThinking(false);
@@ -122,18 +129,17 @@ export function Explore() {
         tone="violet"
         lede={
           <p>
-            Write a question about the future in plain language. THE ORACLE will show
-            you how it reads your wording, what a resolution rule would need to
-            specify, and which archive records share its vocabulary.
+            Write a question about the future in plain language. Explore its wording,
+            then choose whether to request a forecast from THE ORACLE.
           </p>
         }
         meta={
           <>
-            <span>Deterministic parsing</span>
+            <span>Local reading</span>
             <span aria-hidden="true">·</span>
-            <span>Runs locally</span>
+            <span>Forecast on request</span>
             <span aria-hidden="true">·</span>
-            <span>No probability estimated</span>
+            <span>Publication is separate</span>
           </>
         }
       />
@@ -142,11 +148,10 @@ export function Explore() {
         <div className={styles.layout}>
           {/* --- Main column --- */}
           <div className={styles.main}>
-            <Callout tone="notice" title="Demonstration interface">
-              No forecasting engine exists yet. Submitting a question does not produce
-              a prediction — it produces a transparent reading of your wording plus a
-              resolution checklist. Official predictions will be published separately,
-              one per canonical question.
+            <Callout tone="notice" title="Reading and forecasting are separate">
+              The first step is a lexical reading, not a forecast. You may then request
+              a forecast or receive an abstention. Generating a forecast does not publish
+              an official record. Related archive examples remain illustrative.
             </Callout>
 
             <section className={styles.composerCard} aria-labelledby="ask-title">
@@ -162,6 +167,7 @@ export function Explore() {
                 key={submitted || 'empty'}
                 initialValue={submitted}
                 onSubmit={onSubmit}
+                onChange={() => setEditing(true)}
                 variant="page"
                 autoFocus={!submitted}
               />
@@ -187,6 +193,11 @@ export function Explore() {
                   saved={savedId !== null}
                   onReset={onReset}
                 />
+                {editing ? (
+                  <Callout tone="notice">Submit the edited question to update its reading before requesting a forecast.</Callout>
+                ) : (
+                  <ForecastPanel key={reading.raw} question={reading.raw} />
+                )}
               </>
             ) : null}
 
@@ -202,9 +213,9 @@ export function Explore() {
                   </span>
                 </div>
                 <p className={styles.startersIntro}>
-                  These questions are written to demonstrate good question structure:
-                  a subject, a threshold, and a deadline. Selecting one loads it into
-                  the composer without sending it anywhere.
+                  These illustrative questions demonstrate a subject, threshold and deadline.
+                  Selecting one opens its reading and may check the archive; it does not
+                  request a forecast.
                 </p>
                 <ul className={styles.startersList}>
                   {suggestedQuestions.map((item, index) => (
@@ -319,7 +330,7 @@ export function Explore() {
                 </li>
               </ol>
               <p className={styles.asideFoot}>
-                Steps 2–4 are manual today. Nothing on this page publishes a record.
+                A forecast requested here is exploratory. Official publication is a separate process; nothing on this page publishes a record.
               </p>
               <Link to="/predictions" className={styles.asideLink}>
                 See how records look

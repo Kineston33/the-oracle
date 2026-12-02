@@ -1,12 +1,25 @@
-name: Create/Delete Neon Branch for Pull Request
+name: Create/Delete Neon Preview Branch (Manual)
 
 on:
-  pull_request:
-    types:
-      - opened
-      - reopened
-      - synchronize
-      - closed
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Create and migrate, or delete an isolated preview branch
+        type: choice
+        options: [create, delete]
+        required: true
+      pr_number:
+        description: Pull request number used in the preview branch name
+        type: string
+        required: true
+      head_branch:
+        description: Exact pull request head branch used in the preview branch name
+        type: string
+        required: true
+      confirm_preview:
+        description: Type MANAGE_NEON_PREVIEW to authorize the selected operation
+        type: string
+        required: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -19,25 +32,42 @@ jobs:
     name: Setup
     runs-on: ubuntu-latest
     outputs:
-      branch: ${{ steps.branch_name.outputs.current_branch }}
+      branch: ${{ steps.branch_name.outputs.preview_branch }}
     steps:
-      - name: Get PR head branch name
+      - name: Validate manual authorization and preview target
         id: branch_name
         env:
-          HEAD_REF: ${{ github.head_ref }}
-        run: echo "current_branch=${HEAD_REF}" >> "$GITHUB_OUTPUT"
+          EVENT_NAME: ${{ github.event_name }}
+          GIT_REF: ${{ github.ref }}
+          OPERATION: ${{ inputs.operation }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_BRANCH: ${{ inputs.head_branch }}
+          CONFIRM: ${{ inputs.confirm_preview }}
+        run: |
+          set -euo pipefail
+          test "$EVENT_NAME" = workflow_dispatch
+          test "$GIT_REF" = refs/heads/main
+          test "$CONFIRM" = MANAGE_NEON_PREVIEW
+          [[ "$OPERATION" = create || "$OPERATION" = delete ]]
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          [[ "$HEAD_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]]
+          [[ "$HEAD_BRANCH" != main && "$HEAD_BRANCH" != production ]]
+          echo "preview_branch=preview/pr-${PR_NUMBER}-${HEAD_BRANCH}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout trusted main configuration
+        uses: actions/checkout@v4
+
+      - name: Verify configured Neon project
+        env:
+          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          node -e 'const c = JSON.parse(require("node:fs").readFileSync(".neon", "utf8")); if (!process.env.NEON_PROJECT_ID || c.projectId !== process.env.NEON_PROJECT_ID) { console.error("Neon project does not match .neon"); process.exit(1); }'
 
   create_neon_branch:
     name: Create Neon Branch & Run Safe Migration
     needs: setup
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.action != 'closed' && (
-      github.event.action == 'opened' ||
-      github.event.action == 'reopened' ||
-      github.event.action == 'synchronize') &&
-      github.head_ref != 'main' &&
-      github.head_ref != 'production'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.operation == 'create'
     runs-on: ubuntu-latest
     outputs:
       branch_id: ${{ steps.create_neon_branch.outputs.branch_id }}
@@ -54,7 +84,7 @@ jobs:
         uses: neondatabase/create-branch-action@v6
         with:
           project_id: ${{ vars.NEON_PROJECT_ID }}
-          branch_name: preview/pr-${{ github.event.number }}-${{ needs.setup.outputs.branch }}
+          branch_name: ${{ needs.setup.outputs.branch }}
           api_key: ${{ secrets.NEON_API_KEY }}
           expires_at: ${{ steps.expiration.outputs.expires_at }}
 
@@ -85,20 +115,12 @@ jobs:
         run: npm ci
 
       - name: Run safe PostgreSQL ledger migration and security audit on preview branch
-        if: >-
-          github.event_name == 'pull_request' &&
-          github.event.action != 'closed' && (
-          github.event.action == 'opened' ||
-          github.event.action == 'reopened' ||
-          github.event.action == 'synchronize') &&
-          github.head_ref != 'main' &&
-          github.head_ref != 'production' &&
-          startsWith(format('preview/pr-{0}-{1}', github.event.number, needs.setup.outputs.branch), 'preview/pr-')
         env:
           MIGRATION_DATABASE_URL: ${{ steps.create_neon_branch.outputs.db_url }}
           NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
           ORACLE_APP_PASSWORD: ${{ secrets.ORACLE_APP_PASSWORD }}
-          EXPECTED_NEON_BRANCH: preview/pr-${{ github.event.number }}-${{ needs.setup.outputs.branch }}
+          EXPECTED_NEON_BRANCH: ${{ needs.setup.outputs.branch }}
           EXPECTED_NEON_BRANCH_ID: ${{ steps.create_neon_branch.outputs.branch_id }}
           DIRECT_DB_HOST: ${{ steps.create_neon_branch.outputs.db_host }}
         run: |
@@ -135,6 +157,11 @@ jobs:
             exit 1
           fi
 
+          if [ -z "${NEON_PROJECT_ID:-}" ]; then
+            echo "::error::Missing NEON_PROJECT_ID."
+            exit 1
+          fi
+
           if [ -z "${EXPECTED_NEON_BRANCH_ID:-}" ]; then
             echo "::error::Missing branch_id output from neondatabase/create-branch-action."
             exit 1
@@ -154,13 +181,14 @@ jobs:
 
           unset DATABASE_URL
           npm run db:migrate -- \
+            --expected-project-id "${NEON_PROJECT_ID}" \
             --expected-branch "${EXPECTED_NEON_BRANCH}" \
             --expected-branch-id "${EXPECTED_NEON_BRANCH_ID}"
 
   delete_neon_branch:
     name: Delete Neon Branch
     needs: setup
-    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.operation == 'delete'
     runs-on: ubuntu-latest
     steps:
       - name: Delete Neon Branch
@@ -168,5 +196,5 @@ jobs:
         uses: neondatabase/delete-branch-action@v3
         with:
           project_id: ${{ vars.NEON_PROJECT_ID }}
-          branch: preview/pr-${{ github.event.number }}-${{ needs.setup.outputs.branch }}
+          branch: ${{ needs.setup.outputs.branch }}
           api_key: ${{ secrets.NEON_API_KEY }}
