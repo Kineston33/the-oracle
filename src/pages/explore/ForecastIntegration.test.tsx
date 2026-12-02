@@ -62,6 +62,9 @@ describe('Explore forecast integration', () => {
     await user.type(screen.getByRole('textbox', { name: 'Your question' }), question);
     await user.click(screen.getByRole('button', { name: /consult the oracle/i }));
     expect(await screen.findByRole('heading', { name: /what your question contains/i }, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByText('Question reading')).toBeInTheDocument();
+    expect(screen.queryByText('Demonstration reading')).not.toBeInTheDocument();
+    expect(screen.getByText(/No forecast produced by this reading/i)).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Request forecast' }));
     expect(await screen.findByRole('heading', { name: 'Empirical forecast' })).toBeInTheDocument();

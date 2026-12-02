@@ -71,7 +71,7 @@ export function ReadingPanel({ reading, onSave, saved, onReset }: ReadingPanelPr
         <div className={styles.headTop}>
           <p className="eyebrow eyebrow--violet">
             <ScanLine size={12} aria-hidden="true" />
-            Demonstration reading
+            Question reading
           </p>
           <Badge tone="gold" mono>
             No forecast produced by this reading
